@@ -807,6 +807,9 @@ function hdr(t,s,mon=true){return`<div class="ph"><div><div class="pt">${t}</div
 function catSel(v){return CATS.map(c=>`<option${c===v?' selected':''}>${c}</option>`).join('');}
 function tSel(v){return TREC.map(c=>`<option${c===v?' selected':''}>${c}</option>`).join('');}
 
+// Dívida só aparece no Resumo a partir do mês em que começou (vencimento original ou data de cadastro)
+function divIni(d){return String(d.vencimento||d.created_at||'').slice(0,7);}
+function divNoMes(d){const i=divIni(d);return !i||i<=mk(MA);}
 function rResumo(){
   const lvr=lvRec(),lva=lvAR();
   const rec=soma(D.receitas)+soma(lvr),fix=soma(D.fixas),vari=soma(D.variaveis),parc=soma(D.parcelas),total=fix+vari+parc,saldo=rec-total;
@@ -817,8 +820,9 @@ function rResumo(){
   const venc=[...D.fixas,...D.variaveis,...D.parcelas].filter(x=>!x.pago&&vencDe(x)).sort((a,b)=>vencDe(a)-vencDe(b));
   const pa=D.parcelas.filter(p=>{const c=parseInt((p.parcAtual||'').split('/')[0])||0,t=parseInt((p.parcAtual||'').split('/')[1])||p.parcTotal||0;return t>0&&(t-c)<=2&&(t-c)>=0;});
   const urg=PROCS.filter(p=>{const d=diffD(p.proxima_data);return d!==null&&d>=0&&d<=7;});
-  const divEmAtraso=DIVIDAS.filter(d=>d.status==='Em atraso'||d.status==='Negociando');
-  const totalDividas=DIVIDAS.filter(d=>d.valor_original&&d.status!=='Pago').reduce((s,d)=>s+(d.valor_original||0),0);
+  const divMes=DIVIDAS.filter(divNoMes);
+  const divEmAtraso=divMes.filter(d=>d.status==='Em atraso'||d.status==='Negociando');
+  const totalDividas=divMes.filter(d=>d.valor_original&&d.status!=='Pago').reduce((s,d)=>s+(d.valor_original||0),0);
 
   document.getElementById('pg-resumo').innerHTML=hdr('Resumo',ml(MA))+
   (urg.length?`<div class="alert-r">⚖️ <strong>${urg.length} processo${urg.length>1?'s':''} com prazo urgente:</strong> ${urg.map(p=>`${(p.numero||'').substring(0,18)}… (${fd2(p.proxima_data)})`).join(' · ')}</div>`:'')+
