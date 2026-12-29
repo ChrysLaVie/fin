@@ -236,7 +236,6 @@ textarea{resize:vertical;min-height:70px;}
     <div class="auth-sub">Finanças &amp; Processos</div>
     <div class="auth-tabs">
       <button class="auth-tab on" onclick="authTab('login')">Entrar</button>
-      <button class="auth-tab" onclick="authTab('signup')">Criar conta</button>
     </div>
     <div class="field"><label>E-mail</label><input type="text" id="ae" placeholder="seu@email.com" onkeydown="if(event.key==='Enter')authSubmit()"></div>
     <div class="field"><label>Senha</label><input type="password" id="ap" placeholder="••••••••" onkeydown="if(event.key==='Enter')authSubmit()"></div>
@@ -404,7 +403,7 @@ async function copiarLinha(l){const v=String(l||'').replace(/\D/g,'');try{await 
 function vencDe(x){if(x.vencData){const[y,m,d]=x.vencData.split('-').map(Number);return new Date(y,m-1,d);}if(x.venc)return new Date(MA.y,MA.m,x.venc);return null;}
 function diasAte(dt){const h=new Date(hoje.getFullYear(),hoje.getMonth(),hoje.getDate());return Math.round((dt-h)/86400000);}
 function vencTxt(x){const dt=vencDe(x);if(!dt)return null;const d=diasAte(dt),dd=String(dt.getDate()).padStart(2,'0')+'/'+String(dt.getMonth()+1).padStart(2,'0');if(d<0)return{t:`Venceu ${dd} (há ${-d}d)`,u:true};if(d===0)return{t:`Vence hoje`,u:true};if(d<=7)return{t:`Vence ${dd} (em ${d}d)`,u:true};return{t:`Vence ${dd}`,u:false};}
-function bolLinha(t,i){const x=D[t][i];if(!x||x.pago||(!x.linha&&!x.pix&&!x.boleto&&!x.obs))return'';const v=vencTxt(x);return`<div class="bol">${v?`<span class="vt${v.u?' urg':''}">${v.t}</span>`:''}${x.linha?`<code>${esc(fmtLinha(x.linha))}</code><button class="bk" onclick="copiarLinha('${esc(x.linha)}')">Copiar código</button>`:''}${x.pix?`<button class="bk" onclick="copiarPix('${esc(x.pix)}')">Copiar Pix</button>`:''}${x.boleto?`<a class="bk" href="${esc(x.boleto)}" target="_blank" rel="noopener">Ver boleto</a>`:''}${x.obs?`<span>${esc(x.obs)}</span>`:''}</div>`;}
+function bolLinha(t,i){const x=D[t][i];if(!x||x.pago||(!x.linha&&!x.pix&&!x.boleto&&!x.obs))return'';const v=vencTxt(x);return`<div class="bol">${v?`<span class="vt${v.u?' urg':''}">${v.t}</span>`:''}${x.linha?`<code>${esc(fmtLinha(x.linha))}</code><button class="bk" onclick="copiarLinha('${esc(x.linha)}')">Copiar código</button>`:''}${x.pix?`<button class="bk" onclick="copiarPix('${esc(x.pix)}')">Copiar Pix</button>`:''}${x.boleto?`<a class="bk" href="${esc(x.boleto)}" target="_blank" rel="noopener" onclick="return abrirArquivo(event,this.getAttribute('href'))">Ver boleto</a>`:''}${x.obs?`<span>${esc(x.obs)}</span>`:''}</div>`;}
 
 const esc=s=>(s===null||s===undefined?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const diffD=v=>{if(!v)return null;const d=new Date(v+'T00:00:00');const t=new Date();t.setHours(0,0,0,0);return Math.round((d-t)/86400000);};
@@ -621,14 +620,14 @@ async function salvarProcesso(){
   const proc={user_id:USER.id,numero,titulo:document.getElementById('pti').value.trim(),tipo:document.getElementById('pt').value.trim(),parte:document.getElementById('ppa').value.trim(),advogado:document.getElementById('padv').value.trim(),status:document.getElementById('pst').value,fase:document.getElementById('pfa').value,portal:document.getElementById('ppo').value.trim(),login_acesso:document.getElementById('plo').value.trim(),senha_acesso:document.getElementById('pse').value,ultima_notif_data:document.getElementById('pun').value||null,proxima_data:document.getElementById('ppr').value||null,valor:parseFloat(document.getElementById('pva').value)||null,ultima_movimentacao:document.getElementById('pmo').value.trim(),observacoes:document.getElementById('pob').value.trim()};
   try{
     let error;
-    if(editProcId){({error}=await withTimeout(sb.from('processos').update(proc).eq('id',editProcId)));}
+    if(editProcId){({error}=await withTimeout(sb.from('processos').update(proc).eq('id',editProcId).eq('user_id',USER.id)));}
     else{({error}=await withTimeout(sb.from('processos').insert(proc)));}
     if(error)throw error;
     closeModal('mproc');await loadProcs();render();toast('Processo salvo.','ok');
   }catch(e){toast('Erro ao salvar processo: '+e.message,'err');}
   btn.textContent=orig;btn.disabled=false;
 }
-async function deleteProc(id){if(!confirm('Excluir processo?'))return;try{const{error}=await withTimeout(sb.from('processos').delete().eq('id',id));if(error)throw error;await loadProcs();render();toast('Processo excluído.','ok');}catch(e){toast('Erro ao excluir: '+e.message,'err');}}
+async function deleteProc(id){if(!confirm('Excluir processo?'))return;try{const{error}=await withTimeout(sb.from('processos').delete().eq('id',id).eq('user_id',USER.id));if(error)throw error;await loadProcs();render();toast('Processo excluído.','ok');}catch(e){toast('Erro ao excluir: '+e.message,'err');}}
 
 async function loadDividas(){if(!USER)return;const{data,error}=await withTimeout(sb.from('dividas').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;DIVIDAS=data||[];}
 
@@ -653,16 +652,48 @@ async function salvarDivida(){
   const div={user_id:USER.id,credor:cred,tipo:document.getElementById('dtipo').value,status:document.getElementById('dst').value,valor_original:parseFloat(document.getElementById('dvorig').value)||null,valor_renegociacao:parseFloat(document.getElementById('dvreneg').value)||null,valor_acordado:parseFloat(document.getElementById('dvacord').value)||null,vencimento:document.getElementById('dvenc').value||null,previsao_reneg:document.getElementById('dprev').value||null,contato:document.getElementById('dcont').value.trim(),observacoes:document.getElementById('dobs').value.trim()};
   try{
     let error;
-    if(editDivId){({error}=await withTimeout(sb.from('dividas').update(div).eq('id',editDivId)));}
+    if(editDivId){({error}=await withTimeout(sb.from('dividas').update(div).eq('id',editDivId).eq('user_id',USER.id)));}
     else{({error}=await withTimeout(sb.from('dividas').insert(div)));}
     if(error)throw error;
     closeModal('mdiv');await loadDividas();render();toast('Dívida salva.','ok');
   }catch(e){toast('Erro ao salvar dívida: '+e.message,'err');}
   btn.textContent=orig;btn.disabled=false;
 }
-async function deleteDivida(id){if(!confirm('Excluir dívida?'))return;try{const{error}=await withTimeout(sb.from('dividas').delete().eq('id',id));if(error)throw error;await loadDividas();render();toast('Dívida excluída.','ok');}catch(e){toast('Erro ao excluir: '+e.message,'err');}}
+async function deleteDivida(id){if(!confirm('Excluir dívida?'))return;try{const{error}=await withTimeout(sb.from('dividas').delete().eq('id',id).eq('user_id',USER.id));if(error)throw error;await loadDividas();render();toast('Dívida excluída.','ok');}catch(e){toast('Erro ao excluir: '+e.message,'err');}}
 
-async function loadComps(){if(!USER)return;const{data,error}=await withTimeout(sb.from('comprovantes').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;COMPS=data||[];}
+async function loadComps(){if(!USER)return;const{data,error}=await withTimeout(sb.from('comprovantes').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;COMPS=data||[];await assinarComps();}
+// Pasta de comprovantes privada: cada arquivo abre por um link temporário, gerado só para quem está logada.
+const LINK_VALIDADE=3600;let COMPS_ASSINADO=0;
+function pathDoArquivo(u){const m=String(u||'').match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/comprovantes\/([^?#]+)/);return m?decodeURIComponent(m[1]):null;}
+function compPath(c){return c.arquivo_path||pathDoArquivo(c.arquivo_url);}
+async function assinarComps(){
+  const paths=[...new Set(COMPS.map(compPath).filter(Boolean))];
+  COMPS.forEach(c=>c._url='');
+  if(!paths.length){COMPS_ASSINADO=Date.now();return;}
+  try{
+    const{data,error}=await withTimeout(sb.storage.from('comprovantes').createSignedUrls(paths,LINK_VALIDADE));
+    if(error)throw error;
+    const mapa={};(data||[]).forEach(d=>{if(d.signedUrl&&!d.error)mapa[d.path]=d.signedUrl;});
+    COMPS.forEach(c=>{c._url=mapa[compPath(c)]||'';});
+    COMPS_ASSINADO=Date.now();
+  }catch(e){console.error('Links dos comprovantes:',e);toast('Não foi possível abrir as imagens dos comprovantes agora.','err');}
+}
+async function linkTemporario(path){const{data,error}=await withTimeout(sb.storage.from('comprovantes').createSignedUrl(path,600));if(error)throw error;return data.signedUrl;}
+async function verComp(id,modo){
+  const c=COMPS.find(x=>x.id===id);const path=c&&compPath(c);
+  if(!path){toast('Arquivo não encontrado.','err');return;}
+  const w=modo==='img'?null:window.open('','_blank');
+  try{const url=await linkTemporario(path);if(modo==='img')openLightbox(url);else if(w)w.location.href=url;else location.href=url;}
+  catch(e){if(w)w.close();toast('Erro ao abrir o arquivo: '+e.message,'err');}
+}
+// Links antigos que apontam para a pasta de comprovantes (ex.: boleto) também abrem por link temporário.
+async function abrirArquivo(ev,u){
+  const path=pathDoArquivo(u);if(!path)return true;
+  ev.preventDefault();const w=window.open('','_blank');
+  try{const url=await linkTemporario(path);if(w)w.location.href=url;else location.href=url;}
+  catch(e){if(w)w.close();toast('Erro ao abrir o arquivo: '+e.message,'err');}
+  return false;
+}
 
 function handleFile(file){
   if(!file)return;
@@ -687,8 +718,7 @@ async function salvarComprovante(){
     const path=`${USER.id}/${Date.now()}.${ext}`;
     const{error:upErr}=await withTimeout(sb.storage.from('comprovantes').upload(path,pendingFile),30000);
     if(upErr)throw upErr;
-    const{data:urlData}=sb.storage.from('comprovantes').getPublicUrl(path);
-    const comp={user_id:USER.id,nome,categoria:document.getElementById('ccat').value,valor:parseFloat(document.getElementById('cval').value)||null,data_pagamento:document.getElementById('cdata').value||null,arquivo_path:path,arquivo_url:urlData.publicUrl,arquivo_tipo:pendingFile.type};
+        const comp={user_id:USER.id,nome,categoria:document.getElementById('ccat').value,valor:parseFloat(document.getElementById('cval').value)||null,data_pagamento:document.getElementById('cdata').value||null,arquivo_path:path,arquivo_url:null,arquivo_tipo:pendingFile.type};
     const{error}=await withTimeout(sb.from('comprovantes').insert(comp));
     if(error)throw error;
     pendingFile=null;closeModal('mcomp');await loadComps();render();toast('Comprovante salvo.','ok');
@@ -698,15 +728,16 @@ async function salvarComprovante(){
 async function deleteComp(id,path){
   if(!confirm('Excluir comprovante?'))return;
   try{
-    await withTimeout(sb.storage.from('comprovantes').remove([path]));
-    const{error}=await withTimeout(sb.from('comprovantes').delete().eq('id',id));
+    const c=COMPS.find(x=>x.id===id);const p=(c&&compPath(c))||path;
+    if(p){const{error:rmErr}=await withTimeout(sb.storage.from('comprovantes').remove([p]));if(rmErr)throw rmErr;}
+    const{error}=await withTimeout(sb.from('comprovantes').delete().eq('id',id).eq('user_id',USER.id));
     if(error)throw error;
     await loadComps();render();toast('Comprovante excluído.','ok');
   }catch(e){toast('Erro ao excluir: '+e.message,'err');}
 }
 
 function openLightbox(url){
-  const lb=document.createElement('div');lb.className='lightbox';lb.innerHTML=`<button class="lightbox-close" onclick="this.parentElement.remove()">✕</button><img src="${url}">`;
+  const lb=document.createElement('div');lb.className='lightbox';lb.innerHTML=`<button class="lightbox-close" onclick="this.parentElement.remove()">✕</button><img src="${esc(url)}" alt="">`;
   document.body.appendChild(lb);
 }
 
@@ -716,6 +747,12 @@ function openProcModal(p=null){
   const f={'pn':p?.numero||'','pti':p?.titulo||'','pt':p?.tipo||'','ppa':p?.parte||'','padv':p?.advogado||'','pst':p?.status||'Em andamento','pfa':p?.fase||'Inicial / Citação','ppo':p?.portal||'','plo':p?.login_acesso||'','pse':p?.senha_acesso||'','pun':p?.ultima_notif_data||'','ppr':p?.proxima_data||'','pva':p?.valor||'','pmo':p?.ultima_movimentacao||'','pob':p?.observacoes||''};
   Object.entries(f).forEach(([id,v])=>{const el=document.getElementById(id);if(el)el.value=v;});
   document.getElementById('mproc').style.display='flex';
+}
+function revelarSenha(el,id){
+  const p=PROCS.find(x=>x.id===id);if(!p||!p.senha_acesso)return;
+  if(el.dataset.aberta){el.textContent='••••••••';delete el.dataset.aberta;return;}
+  el.textContent=p.senha_acesso;el.dataset.aberta='1';
+  setTimeout(()=>{if(el.dataset.aberta){el.textContent='••••••••';delete el.dataset.aberta;}},15000);
 }
 function openDivModal(d=null){
   editDivId=d?d.id:null;
@@ -872,7 +909,7 @@ function rProcessos(){
         ${p.proxima_data?`<div class="pf-item"><span class="lbl">Próximo prazo</span><span class="val">${fd2(p.proxima_data)}</span></div>`:''}
         ${p.portal?`<div class="pf-item" style="grid-column:1/-1"><span class="lbl">Portal</span><span class="val"><a href="${esc(p.portal)}" target="_blank" style="color:var(--accent)">${esc(p.portal)}</a></span></div>`:''}
         ${p.login_acesso?`<div class="pf-item"><span class="lbl">Login</span><span class="val">${esc(p.login_acesso)}</span></div>`:''}
-        ${p.senha_acesso?`<div class="pf-item"><span class="lbl">Senha</span><span class="val"><span style="filter:blur(4px);cursor:pointer;font-family:'DM Mono',monospace" onclick="this.style.filter=this.style.filter?'':'blur(4px)';this.textContent=this.style.filter?'••••••••':'${esc(p.senha_acesso)}'" title="Clique para revelar">••••••••</span></span></div>`:''}
+        ${p.senha_acesso?`<div class="pf-item"><span class="lbl">Senha</span><span class="val"><span style="cursor:pointer;font-family:'DM Mono',monospace" onclick="revelarSenha(this,'${p.id}')" title="Clique para revelar por 15 segundos">••••••••</span></span></div>`:''}
       </div>
       ${p.ultima_movimentacao?`<div class="proc-notif"><div class="notif-lbl">Última movimentação</div><div class="notif-txt">${esc(p.ultima_movimentacao)}</div></div>`:''}
       ${p.observacoes?`<div class="proc-obs">${esc(p.observacoes)}</div>`:''}
@@ -934,6 +971,7 @@ function rDividas(){
 }
 
 function rComprovantes(){
+  if(COMPS.length&&Date.now()-COMPS_ASSINADO>(LINK_VALIDADE-600)*1000){COMPS_ASSINADO=Date.now();assinarComps().then(()=>{if(CP==='comprovantes')rComprovantes();});}
   document.getElementById('pg-comprovantes').innerHTML=hdr('Comprovantes','Pagamentos com arquivo salvo',false)+`
   <div class="mets">
     <div class="met"><div class="ml">Total salvo</div><div class="mv">${COMPS.length}</div><div class="ms">comprovantes</div></div>
@@ -943,13 +981,13 @@ function rComprovantes(){
   `<div class="comp-grid">${COMPS.map(c=>{
     const isImg=c.arquivo_tipo?.startsWith('image/');
     return`<div class="comp-card">
-      ${isImg?`<img class="comp-thumb" src="${c.arquivo_url}" onclick="openLightbox('${c.arquivo_url}')" loading="lazy">`:
-      `<div class="comp-thumb-pdf" onclick="window.open('${c.arquivo_url}','_blank')"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--red-t)"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`}
+      ${isImg?`<img class="comp-thumb" src="${esc(c._url||'')}" alt="" onclick="verComp('${c.id}','img')" loading="lazy">`:
+      `<div class="comp-thumb-pdf" onclick="verComp('${c.id}')"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--red-t)"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`}
       <div class="comp-nome">${esc(c.nome)}</div>
       <div class="comp-meta">${c.data_pagamento?fd2(c.data_pagamento):'—'} · ${c.categoria||'Outros'}${c.valor?` · ${fmt(c.valor)}`:''}</div>
       <div class="comp-actions">
-        <button class="btn btn-sm" onclick="window.open('${c.arquivo_url}','_blank')">Ver</button>
-        <button class="btn-ghost" onclick="deleteComp('${c.id}','${c.arquivo_path}')">${trash}</button>
+        <button class="btn btn-sm" onclick="verComp('${c.id}')">Ver</button>
+        <button class="btn-ghost" onclick="deleteComp('${c.id}','${esc(c.arquivo_path||'')}')">${trash}</button>
       </div>
     </div>`;
   }).join('')}</div>`}`;

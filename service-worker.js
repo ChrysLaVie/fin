@@ -3,7 +3,7 @@
 // Propositalmente NÃO mexe em chamadas para o Supabase (auth, banco, storage)
 // nem em domínios externos — só cuida dos arquivos do próprio app.
 
-const CACHE_NAME = 'fin-app-shell-v1';
+const CACHE_NAME = 'fin-app-shell-v2';
 const APP_SHELL = [
   '/',
   '/index.html',
