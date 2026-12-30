@@ -457,7 +457,6 @@ const hojeISO=()=>{const t=new Date();return`${t.getFullYear()}-${String(t.getMo
 function dadosDe(mes){return mes===mk(MA)?D:(MESES[mes]||{});}
 function mesesConhecidos(){const set=new Set(Object.keys(MESES));set.add(mk(MA));LV.forEach(x=>{if(x.status==='pago'&&x.pago_em){const m=String(x.pago_em).slice(0,7);if(m>=LV_INICIO)set.add(m);}});for(const[mes,d] of Object.entries(MESES))itensDesp(mes===mk(MA)?D:d).forEach(x=>{if(x.pago)set.add(mesPago(x,mes));});return[...set].sort();}
 function pagosNoMes(m){let t=0;for(const mes of mesesConhecidos()){itensDesp(dadosDe(mes)).forEach(x=>{if(x.pago&&mesPago(x,mes)===m)t+=parseFloat(x.valor)||0;});}return t;}
-function listaPagosNoMes(m){const out=[];for(const mes of mesesConhecidos()){if(mes===m)continue;itensDesp(dadosDe(mes)).forEach(x=>{if(x.pago&&mesPago(x,mes)===m)out.push({...x,_mes:mes});});}return out;}
 function entradasNoMes(m){const d=dadosDe(m);return soma(recReais(d.receitas))+soma(lvRec(m));}
 // Saldo de abertura (opcional): no mês em que ele for preenchido, o caixa começa ali.
 // Os meses anteriores deixam de entrar no saldo e na lista de atrasadas.
