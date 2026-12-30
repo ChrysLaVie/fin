@@ -433,6 +433,30 @@ let USER=null,hoje=new Date(),MA={y:hoje.getFullYear(),m:hoje.getMonth()};
 let dirty=false;
 let D={fixas:[],variaveis:[],parcelas:[],receitas:[],areceber:[],receitasFixas:[]};
 let PROCS=[],DIVIDAS=[],COMPS=[];
+// Saldo que passa de um mês para o outro (regime de caixa): conta só o que
+// entrou e o que foi pago, no mês em que entrou ou foi pago. Conta que fica
+// em aberto não mexe no saldo; quando for paga, sai no mês do pagamento.
+let MESES={},SALDO_ANT=0;
+const SALDO_ROW=/^Saldo do m[eê]s anterior/i;
+const recReais=rs=>(rs||[]).filter(x=>!SALDO_ROW.test(x.desc||''));
+const itensDesp=d=>[...(d.fixas||[]),...(d.variaveis||[]),...(d.parcelas||[])];
+const mesPago=(x,mes)=>x.pagoEm?String(x.pagoEm).slice(0,7):mes;
+const hojeISO=()=>{const t=new Date();return`${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(t.getDate()).padStart(2,'0')}`;};
+function dadosDe(mes){return mes===mk(MA)?D:(MESES[mes]||{});}
+function mesesConhecidos(){const set=new Set(Object.keys(MESES));set.add(mk(MA));for(const[mes,d] of Object.entries(MESES))itensDesp(mes===mk(MA)?D:d).forEach(x=>{if(x.pago)set.add(mesPago(x,mes));});return[...set].sort();}
+function pagosNoMes(m){let t=0;for(const mes of mesesConhecidos()){itensDesp(dadosDe(mes)).forEach(x=>{if(x.pago&&mesPago(x,mes)===m)t+=parseFloat(x.valor)||0;});}return t;}
+function listaPagosNoMes(m){const out=[];for(const mes of mesesConhecidos()){if(mes===m)continue;itensDesp(dadosDe(mes)).forEach(x=>{if(x.pago&&mesPago(x,mes)===m)out.push({...x,_mes:mes});});}return out;}
+function entradasNoMes(m){const d=dadosDe(m);return soma(recReais(d.receitas))+soma(lvRec(m));}
+function calcSaldoAnt(){const at=mk(MA);let s=0;mesesConhecidos().filter(m=>m<at).forEach(m=>{s+=entradasNoMes(m)-pagosNoMes(m);});return Math.round(s*100)/100;}
+function atrasadas(){const at=mk(MA),out=[];for(const[mes,d] of Object.entries(MESES)){if(mes>=at)continue;['fixas','variaveis','parcelas'].forEach(t=>(d[t]||[]).forEach((x,i)=>{if(!x.pago&&(parseFloat(x.valor)||0)>0)out.push({...x,_mes:mes,_t:t,_i:i});}));}return out.sort((a,b)=>a._mes<b._mes?-1:a._mes>b._mes?1:0);}
+async function carregarMeses(){const{data,error}=await withTimeout(sb.from('meses').select('mes,dados').eq('user_id',USER.id));if(error)throw error;const M={};(data||[]).forEach(r=>{M[r.mes]=r.dados||{};});return M;}
+async function pagarAtrasada(mes,t,i){
+  const d=MESES[mes];if(!d||!d[t]||!d[t][i])return;const x=d[t][i];
+  x.pago=true;x.pagoEm=hojeISO();
+  const{error}=await sb.from('meses').upsert({user_id:USER.id,mes,dados:d},{onConflict:'user_id,mes'});
+  if(error){x.pago=false;delete x.pagoEm;toast('Erro ao salvar: '+error.message,'err');return;}
+  SALDO_ANT=calcSaldoAnt();toast('Marcada como paga hoje. Ela sai do saldo deste mês.','ok');render();
+}
 // Recebimentos que vêm sozinhos do sistema da La Vie (tabela lavie_recebimentos).
 // Ficam fora do "Salvar mês" de propósito, pra nunca serem apagados sem querer.
 let LV=[],LV_OK=false;
@@ -510,20 +534,19 @@ async function loadData(){
   // receitas fixas (salário, benefício etc.) — do próprio mês, se já tiver
   // sido configurado antes, ou do mês anterior mais próximo que tiver —
   // e soma o saldo (positivo ou negativo) que sobrou do mês anterior.
-  if(!N.receitas||N.receitas.length===0){
-    if(!N.receitasFixas||N.receitasFixas.length===0){
-      N.receitasFixas=await buscarReceitasFixasAnteriores();
-    }
-    N.receitas=N.receitasFixas.length?N.receitasFixas.map(x=>({...x})):[];
-    const saldoAnt=await buscarSaldoMesAnterior();
-    if(saldoAnt!==null&&Math.round(saldoAnt*100)!==0){
-      N.receitas.push({desc:'Saldo do mês anterior',tipo:'La Vie',valor:saldoAnt});
-    }
+  // Receita é só o que entrou de verdade. O saldo do mês anterior não é
+  // mais gravado como receita: é calculado na hora (SALDO_ANT), uma vez só.
+  N.receitas=recReais(N.receitas);
+  if(!N.receitasFixas||N.receitasFixas.length===0){
+    N.receitasFixas=await buscarReceitasFixasAnteriores();
   }
   // "A receber" que ainda não foi recebido no mês anterior continua
   // aparecendo nos meses seguintes, até você marcar como recebido (removendo).
   if(!N.areceber||N.areceber.length===0){
     N.areceber=await buscarAReceberAnterior();
+    // Mês novo: as receitas fixas entram como previstas em "A receber" e só
+    // viram receita quando você marca o ✓.
+    if(!data?.dados)N.areceber=[...N.areceber,...(N.receitasFixas||[]).map(x=>({...x,fixa:true}))];
   }
   // Mês novo (ainda não salvo): já nasce com as contas fixas e as parcelas
   // do mês anterior, todas como não pagas. Parcelas avançam 1 (ex.: 3/12 vira 4/12)
@@ -533,11 +556,14 @@ async function loadData(){
     if(ant){
       const limpo=x=>{const{linha,pix,boleto,vencData,ref,obs,...r}=x;return r;}; // código de barras e vencimento mudam todo mês
       if(!N.fixas.length)N.fixas=(ant.fixas||[]).map(x=>({...limpo(x),pago:false}));
-      if(!N.parcelas.length)N.parcelas=(ant.parcelas||[]).filter(p=>{const[a,t]=String(p.parcAtual||'').split('/').map(Number);return !(a&&t&&a>=t);}).map(p=>{const[a,t]=String(p.parcAtual||'').split('/').map(Number);return{...limpo(p),pago:false,parcAtual:a&&t?`${a+1}/${t}`:p.parcAtual};});
+      // Conta única (empréstimo, fatura de um mês) não se repete: fica no mês dela
+      // e, se não for paga, aparece como atrasada nos meses seguintes.
+      if(!N.parcelas.length)N.parcelas=(ant.parcelas||[]).filter(p=>{if(p.unica)return false;if(!p.parcAtual&&!p.venc&&!p.vencData)return false;const[a,t]=String(p.parcAtual||'').split('/').map(Number);return !(a&&t&&a>=t);}).map(p=>{const[a,t]=String(p.parcAtual||'').split('/').map(Number);return{...limpo(p),pago:false,parcAtual:a&&t?`${a+1}/${t}`:p.parcAtual};});
     }
   }
+  const M=await carregarMeses();
   if(seq!==LOAD_SEQ)return;
-  D=N;
+  D=N;MESES=M;SALDO_ANT=calcSaldoAnt();
 }
 async function buscarDadosMesAnterior(){
   try{
@@ -574,7 +600,7 @@ async function buscarAReceberAnterior(){
   try{
     const{data,error}=await withTimeout(sb.from('meses').select('dados').eq('user_id',USER.id).eq('mes',mk(prv(MA))).maybeSingle());
     if(error||!data?.dados?.areceber?.length)return[];
-    return data.dados.areceber.map(x=>({...x}));
+    return data.dados.areceber.filter(x=>!x.fixa).map(x=>({...x}));
   }catch(e){return[];}
 }
 async function salvarMes(){
@@ -764,6 +790,7 @@ function openDivModal(d=null){
 function marcarPago(tipo,i){
   const item=D[tipo][i];
   item.pago=!item.pago;
+  if(item.pago){if(mk(MA)!==hojeISO().slice(0,7))item.pagoEm=hojeISO();}else delete item.pagoEm;
   if(tipo==='fixas'||tipo==='parcelas'){rFixas();}
   else if(tipo==='variaveis'){rlV();rVariaveis();}
   if(item.pago)abrirComprovanteRapido(item.desc,item.valor,item.cat);
@@ -849,8 +876,12 @@ function divIni(d){return String(d.vencimento||d.created_at||'').slice(0,7);}
 function divNoMes(d){const i=divIni(d);return !i||i<=mk(MA);}
 function rResumo(){
   const lvr=lvRec(),lva=lvAR();
-  const rec=soma(D.receitas)+soma(lvr),fix=soma(D.fixas),vari=soma(D.variaveis),parc=soma(D.parcelas),total=fix+vari+parc,saldo=rec-total;
-  const pctBruto=rec>0?Math.round(total/rec*100):0;
+  const rec=soma(recReais(D.receitas))+soma(lvr),fix=soma(D.fixas),vari=soma(D.variaveis),parc=soma(D.parcelas),total=fix+vari+parc;
+  // Caixa: saldo anterior + o que entrou - o que foi pago neste mês (inclusive conta atrasada paga agora)
+  const pagos=pagosNoMes(mk(MA)),saldo=SALDO_ANT+rec-pagos;
+  const abertoMes=itensDesp(D).filter(x=>!x.pago),atras=atrasadas();
+  const aPagar=soma(abertoMes)+soma(atras),depois=saldo-aPagar;
+  const pctBruto=rec>0?Math.round(pagos/rec*100):0;
   const pctLabel=`${pctBruto}%`;
   const cm={};[...D.fixas,...D.variaveis].forEach(x=>{const c=x.cat||'Outros';cm[c]=(cm[c]||0)+(parseFloat(x.valor)||0);});D.parcelas.forEach(x=>{const cp=x.cat||'Parcelas';cm[cp]=(cm[cp]||0)+(parseFloat(x.valor)||0);});
   const sc=Object.entries(cm).sort((a,b)=>b[1]-a[1]),mx=sc[0]?sc[0][1]:1;
@@ -865,9 +896,11 @@ function rResumo(){
   (urg.length?`<div class="alert-r">⚖️ <strong>${urg.length} processo${urg.length>1?'s':''} com prazo urgente:</strong> ${urg.map(p=>`${(p.numero||'').substring(0,18)}… (${fd2(p.proxima_data)})`).join(' · ')}</div>`:'')+
   (divEmAtraso.length?`<div class="alert-a">⚠️ <strong>${divEmAtraso.length} dívida${divEmAtraso.length>1?'s':''} pendente${divEmAtraso.length>1?'s':''} de renegociação</strong> — total: ${fmt(totalDividas)}</div>`:'')+
   `<div class="mets">
-    <div class="met"><div class="ml">Receita</div><div class="mv" style="color:var(--green)">${fmt(rec)}</div><div class="ms">${D.receitas.length+lvr.length} fonte${D.receitas.length+lvr.length!==1?'s':''}</div></div>
-    <div class="met"><div class="ml">Gastos</div><div class="mv" style="color:var(--red)">${fmt(total)}</div><div class="ms"${pctBruto>100?' style="color:var(--red)"':''}>${pctLabel} da receita</div></div>
-    <div class="met"><div class="ml">Saldo</div><div class="mv" style="color:${saldo>=0?'var(--green)':'var(--red)'}">${fmt(saldo)}</div><div class="ms">${saldo>=0?'sobra':'falta'} no mês</div></div>
+    <div class="met"><div class="ml">Saldo anterior</div><div class="mv" style="color:${SALDO_ANT>=0?'var(--green)':'var(--red)'}">${fmt(SALDO_ANT)}</div><div class="ms">que veio do mês passado</div></div>
+    <div class="met"><div class="ml">Entrou</div><div class="mv" style="color:var(--green)">${fmt(rec)}</div><div class="ms">${recReais(D.receitas).length+lvr.length} recebimento${recReais(D.receitas).length+lvr.length!==1?'s':''}</div></div>
+    <div class="met"><div class="ml">Pago</div><div class="mv" style="color:var(--red)">${fmt(pagos)}</div><div class="ms"${pctBruto>100?' style="color:var(--red)"':''}>${pctLabel} do que entrou</div></div>
+    <div class="met"><div class="ml">Saldo agora</div><div class="mv" style="color:${saldo>=0?'var(--green)':'var(--red)'}">${fmt(saldo)}</div><div class="ms">passa para o próximo mês</div></div>
+    <div class="met"><div class="ml">Falta pagar</div><div class="mv" style="color:var(--red)">${fmt(aPagar)}</div><div class="ms" style="color:${depois>=0?'var(--green)':'var(--red)'}">depois de pagar: ${fmt(depois)}</div></div>
     <div class="met"><div class="ml">Dívidas pendentes</div><div class="mv" style="color:var(--red);font-size:20px">${totalDividas>0?fmt(totalDividas):'—'}</div><div class="ms">${divEmAtraso.length} para renegociar</div></div>
   </div>
   <div class="g2" style="margin-bottom:1rem">
@@ -875,6 +908,7 @@ function rResumo(){
     <div class="card"><div class="ct">Detalhe</div><table class="tbl"><tr><th>Tipo</th><th class="num">Valor</th><th class="num">%</th></tr><tr><td>Fixas</td><td class="num">${fmt(fix)}</td><td class="num">${total>0?Math.round(fix/total*100):0}%</td></tr><tr><td>Variáveis</td><td class="num">${fmt(vari)}</td><td class="num">${total>0?Math.round(vari/total*100):0}%</td></tr><tr><td>Parcelas</td><td class="num">${fmt(parc)}</td><td class="num">${total>0?Math.round(parc/total*100):0}%</td></tr><tr style="font-weight:500"><td>Total</td><td class="num">${fmt(total)}</td><td class="num">100%</td></tr></table></div>
   </div>
   ${pa.length?`<div class="alert-a">Parcela${pa.length>1?'s':''} acabando: ${pa.map(p=>p.desc+' ('+p.parcAtual+')').join(', ')}</div>`:''}
+  ${atras.length?`<div class="card"><div class="ct">Atrasadas de meses anteriores <span class="badge br">${fmt(soma(atras))}</span></div><p style="font-size:12px;color:var(--muted);margin-bottom:10px">Continuam no mês delas. Ao marcar como paga, ela sai do saldo do mês em que você pagou.</p><div class="vlist">${atras.map(x=>`<div class="vchip urg"><div class="vd">de ${MN[+x._mes.slice(5,7)-1]}/${x._mes.slice(0,4)}${x.venc?' · venc. dia '+x.venc:''}</div><div class="vn">${esc(x.desc)}</div><div class="vv">${fmt(x.valor)}</div><button class="bk" onclick="pagarAtrasada('${x._mes}','${x._t}',${x._i})">Paguei</button></div>`).join('')}</div></div>`:''}
   <div class="card"><div class="ct">Contas a pagar ${venc.length?`<span class="badge br">${fmt(soma(venc))}</span>`:''}</div>${venc.length===0?'<p style="font-size:13px;color:var(--muted)">Nada em aberto com vencimento.</p>':`<div class="vlist">${venc.map(x=>{const v=vencTxt(x);return`<div class="vchip${v.u?' urg':''}"><div class="vd">${v.t}</div><div class="vn">${esc(x.desc)}</div><div class="vv">${fmt(x.valor)}</div>${x.pix?`<button class="bk" onclick="copiarPix('${esc(x.pix)}')">Copiar Pix</button>`:x.linha?`<button class="bk" onclick="copiarLinha('${esc(x.linha)}')">Copiar código</button>`:''}</div>`;}).join('')}</div>`}</div>
   ${(()=>{const man=D.areceber.filter(x=>x.desc||x.valor);if(!man.length&&!lva.length)return'';return`<div class="card"><div class="ct">A receber <span class="badge bb">${fmt(soma(man)+soma(lva))}</span></div><table class="tbl"><tr><th>Descrição</th><th>Tipo</th><th class="num">Valor</th></tr>${man.map(x=>`<tr><td>${esc(x.desc)||'—'}</td><td><span class="badge bgr">${x.tipo||'Outros'}</span></td><td class="num" style="color:var(--green)">${fmt(x.valor)}</td></tr>`).join('')}${lva.map(x=>`<tr><td>${esc(lvLabel(x))} <span style="color:var(--muted);font-size:12px">(${x.vencimento?fd2(x.vencimento):'sem data'})</span></td><td><span class="badge bgr">La Vie (sistema)</span></td><td class="num" style="color:var(--green)">${fmt(x.valor)}</td></tr>`).join('')}</table></div>`;})()}`;
 }
@@ -995,7 +1029,7 @@ function rComprovantes(){
 
 function rReceitas(){
   document.getElementById('pg-receitas').innerHTML=hdr('Receitas','Tudo que entra no mês')+`
-  <div class="card"><div class="ct">Receitas fixas <span class="badge bp">${fmt(soma(D.receitasFixas))}/mês</span></div><p style="font-size:12px;color:var(--muted);margin-bottom:10px">O que está aqui entra sozinho como receita em todo mês novo (salário, benefícios, aluguel recebido...).</p><div class="fhead fh-rec"><span>Descrição</span><span>Valor (R$)</span><span class="htipo">Tipo</span><span></span></div><div id="lrf"></div><button class="btn" onclick="addR('receitasFixas')" style="margin-top:10px">+ Adicionar fixa</button></div>
+  <div class="card"><div class="ct">Receitas fixas <span class="badge bp">${fmt(soma(D.receitasFixas))}/mês</span></div><p style="font-size:12px;color:var(--muted);margin-bottom:10px">Previsão do que costuma entrar (salário, benefícios, aluguel recebido...). Em todo mês novo aparece em "A receber" e só conta como receita quando você marca o ✓.</p><div class="fhead fh-rec"><span>Descrição</span><span>Valor (R$)</span><span class="htipo">Tipo</span><span></span></div><div id="lrf"></div><button class="btn" onclick="addR('receitasFixas')" style="margin-top:10px">+ Adicionar fixa</button></div>
   <div class="card"><div class="ct">Confirmadas neste mês <span class="badge bg">${fmt(soma(D.receitas))}</span></div><div class="fhead fh-rec"><span>Descrição</span><span>Valor (R$)</span><span class="htipo">Tipo</span><span></span></div><div id="lr"></div><button class="btn" onclick="addR('receitas')" style="margin-top:10px">+ Adicionar</button></div>
   ${mk(MA)>=LV_INICIO?(()=>{const r=lvRec(),a=lvAR();return`<div class="card"><div class="ct">Recebidos da La Vie (automático) <span class="badge bg">${fmt(soma(r))}</span></div><p style="font-size:12px;color:var(--muted);margin-bottom:10px">Entra sozinho quando você marca a parcela como paga no sistema da La Vie. Para corrigir, altere lá. Não lance de novo aqui.</p>${r.length?`<table class="tbl"><tr><th>Data</th><th>Descrição</th><th class="num">Valor</th></tr>${r.map(x=>`<tr><td>${fd2(x.pago_em)}</td><td>${esc(lvLabel(x))}</td><td class="num" style="color:var(--green)">${fmt(x.valor)}</td></tr>`).join('')}</table>`:'<p style="font-size:13px;color:var(--muted)">Nenhum recebimento marcado neste mês ainda.</p>'}${a.length?`<div class="ct" style="margin-top:14px">A receber pelo sistema <span class="badge bb">${fmt(soma(a))}</span></div><table class="tbl"><tr><th>Vencimento</th><th>Descrição</th><th class="num">Valor</th></tr>${a.map(x=>`<tr><td>${x.vencimento?fd2(x.vencimento):'sem data'}</td><td>${esc(lvLabel(x))}</td><td class="num">${fmt(x.valor)}</td></tr>`).join('')}</table>`:''}</div>`;})():''}
   <div class="card"><div class="ct">A receber <span class="badge bb">${fmt(soma(D.areceber))}</span></div><p style="font-size:13px;color:var(--muted);margin-bottom:1rem">Valores esperados, ainda não confirmados. Toque no ✓ quando receber — ele move sozinho pra "Confirmadas".</p><div class="fhead fh-areceber"><span></span><span>Descrição</span><span>Valor (R$)</span><span class="htipo">Tipo</span><span></span></div><div id="lar"></div><button class="btn" onclick="addR('areceber')" style="margin-top:10px">+ Adicionar</button></div>`;
