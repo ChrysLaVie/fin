@@ -222,12 +222,15 @@ textarea{resize:vertical;min-height:70px;}
 .lightbox{position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:200;display:flex;align-items:center;justify-content:center;}
 .lightbox img{max-width:90vw;max-height:90vh;border-radius:8px;}
 .lightbox-close{position:absolute;top:1rem;right:1rem;background:none;border:none;color:#fff;font-size:24px;cursor:pointer;}
+.aviso-fixo{position:fixed;top:0;left:0;right:0;z-index:400;background:var(--red);color:#fff;padding:10px 14px;font-size:13px;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;text-align:center;}
+.aviso-fixo button{background:#fff;color:var(--red);border:none;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;}
 .toast{position:fixed;bottom:1.5rem;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 18px;border-radius:8px;font-size:13px;z-index:300;box-shadow:0 4px 20px rgba(0,0,0,.2);max-width:90vw;}
 .toast.err{background:var(--red);color:#fff;}
 .toast.ok{background:var(--green);color:#fff;}
 </style>
 </head>
 <body>
+<div id="aviso-fixo" class="aviso-fixo" role="alert" style="display:none"><span></span><button type="button"></button></div>
 <div id="loading"><div class="loading-logo">finn<span>.</span></div></div>
 
 <div id="auth-screen">
@@ -456,12 +459,23 @@ function calcSaldoAnt(){const at=mk(MA);let s=0;mesesConhecidos().filter(m=>m<at
 function atrasadas(){const at=mk(MA),out=[];for(const[mes,d] of Object.entries(MESES)){if(mes>=at)continue;['fixas','variaveis','parcelas'].forEach(t=>(d[t]||[]).forEach((x,i)=>{if(!x.pago&&(parseFloat(x.valor)||0)>0)out.push({...x,_mes:mes,_t:t,_i:i});}));}return out.sort((a,b)=>a._mes<b._mes?-1:a._mes>b._mes?1:0);}
 async function carregarMeses(){const{data,error}=await withTimeout(sb.from('meses').select('mes,dados').eq('user_id',USER.id));if(error)throw error;const M={};(data||[]).forEach(r=>{M[r.mes]=r.dados||{};});return M;}
 async function pagarAtrasada(n){
-  const a=R_ATRAS[n];if(!a)return;const mes=a._mes,t=a._t,i=a._i;
-  const d=MESES[mes];if(!d||!d[t]||!d[t][i])return;const x=d[t][i];
-  x.pago=true;x.pagoEm=hojeISO();
-  const{error}=await sb.from('meses').upsert({user_id:USER.id,mes,dados:d},{onConflict:'user_id,mes'});
-  if(error){x.pago=false;delete x.pagoEm;toast('Erro ao salvar: '+error.message,'err');return;}
-  SALDO_ANT=calcSaldoAnt();toast('Marcada como paga hoje. Ela sai do saldo deste mês.','ok');render();
+  const a=R_ATRAS[n];if(!a||!USER)return;const mes=a._mes,uid=USER.id;
+  try{
+    if(!(await sessaoConfere(uid)))return;
+    // Relê o mês no banco: se o bot ou outro aparelho mudou, não grava por cima.
+    const{data,error}=await withTimeout(sb.from('meses').select('dados').eq('user_id',uid).eq('mes',mes).maybeSingle());
+    if(error)throw error;
+    const d=data&&data.dados?copia(data.dados):null,x=d&&d[a._t]&&d[a._t][a._i];
+    if(canon(data?(data.dados||{}):null)!==canon(MESES[mes])||!x||x.pago){
+      MESES=await carregarMeses();SALDO_ANT=calcSaldoAnt();render();
+      toast('Esse mês mudou em outro lugar (bot ou outro aparelho). A lista foi atualizada: confira e toque em Paguei de novo.','err');return;
+    }
+    x.pago=true;x.pagoEm=hojeISO();
+    const{data:salvo,error:e2}=await withTimeout(sb.from('meses').update({dados:d}).eq('user_id',uid).eq('mes',mes).select('dados'));
+    if(e2)throw e2;
+    if(!salvo||!salvo[0])throw new Error('o banco não confirmou a gravação');
+    MESES[mes]=salvo[0].dados||d;SALDO_ANT=calcSaldoAnt();toast('Marcada como paga hoje. Ela sai do saldo deste mês.','ok');render();
+  }catch(e){toast('Erro ao salvar: '+e.message,'err');}
 }
 // Recebimentos que vêm sozinhos do sistema da La Vie (tabela lavie_recebimentos).
 // Ficam fora do "Salvar mês" de propósito, pra nunca serem apagados sem querer.
@@ -508,7 +522,7 @@ sb.auth.onAuthStateChange(async(_,session)=>{
       document.getElementById('mm').textContent=ml(MA);
       document.getElementById('auth-screen').style.display='none';
       document.getElementById('app-screen').classList.add('visible');
-      try{await Promise.all([loadData(),loadProcs(),loadComps(),loadDividas()]);}catch(e){console.error('load error',e);toast('Alguns dados não carregaram: '+e.message,'err');}
+      try{await Promise.all([loadData().catch(e=>{avisoFixo('O mês não carregou ('+e.message+'). A edição fica travada até carregar.',tentarCarregar);}),loadProcs(),loadComps(),loadDividas()]);}catch(e){console.error('load error',e);toast('Alguns dados não carregaram: '+e.message,'err');}
       try{render();}catch(e){console.error('render error',e);}
     } else {
       document.getElementById('auth-screen').style.display='flex';
@@ -528,37 +542,45 @@ setTimeout(()=>{
 },5000);
 
 let LOAD_SEQ=0;
+// Mês aberto: D só pode ser editado e gravado depois de carregar sem erro (D_OK).
+// D_MES e D_UID dizem de qual mês e de qual conta é o D. D_BASE é a cópia (JSON
+// canônico) do que estava no banco ao carregar: antes de gravar, o app confere se
+// o bot ou outro aparelho mudou o mês e, se mudou, não sobrescreve.
+let D_OK=false,D_MES=null,D_UID=null,D_BASE='null',D_TEM=false,EDIT_SEQ=0,MUDANDO=false;
+const canon=v=>JSON.stringify(v===undefined?null:v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((o,c)=>{o[c]=x[c];return o;},{}):x);
+const vazioMes=()=>({fixas:[],variaveis:[],parcelas:[],receitas:[],areceber:[],receitasFixas:[]});
+const copia=v=>JSON.parse(JSON.stringify(v));
+function marcarSujo(){if(!D_OK)return;dirty=true;EDIT_SEQ++;}
+function avisoFixo(msg,acao,rotulo){const a=document.getElementById('aviso-fixo');a.querySelector('span').textContent=msg;const b=a.querySelector('button');b.style.display=acao?'':'none';b.textContent=rotulo||'Tentar de novo';b.onclick=acao||null;a.style.display='flex';}
+function esconderAviso(){document.getElementById('aviso-fixo').style.display='none';}
 async function loadData(){
   if(!USER)return;
-  const seq=++LOAD_SEQ; // se outra carga começar no meio desta, esta é descartada (evita lançar o saldo anterior em dobro)
+  const seq=++LOAD_SEQ,ref={...MA},mes=mk(ref),uid=USER.id; // se outra carga começar no meio desta, esta é descartada
+  D_OK=false;
   if(!LV_OK)await loadLV();
-  const{data,error}=await withTimeout(sb.from('meses').select('dados').eq('user_id',USER.id).eq('mes',mk(MA)).maybeSingle());
-  if(error)throw error;
-  const vazio={fixas:[],variaveis:[],parcelas:[],receitas:[],areceber:[],receitasFixas:[]};
-  const N=data?.dados?{...vazio,...data.dados}:{...vazio};
-  // Se esse mês não tem nenhuma receita lançada ainda, preenche com as
-  // receitas fixas (salário, benefício etc.) — do próprio mês, se já tiver
-  // sido configurado antes, ou do mês anterior mais próximo que tiver —
-  // e soma o saldo (positivo ou negativo) que sobrou do mês anterior.
+  // Uma consulta só traz todos os meses; o mês aberto, o anterior e as receitas
+  // fixas saem daqui. Se ela falhar, o erro sobe e o mês fica travado.
+  const M=await carregarMeses();
+  if(seq!==LOAD_SEQ)return;
+  const tem=Object.prototype.hasOwnProperty.call(M,mes);
+  const N={...vazioMes(),...copia(tem?M[mes]:{})};
   // Receita é só o que entrou de verdade. O saldo do mês anterior não é
-  // mais gravado como receita: é calculado na hora (SALDO_ANT), uma vez só.
+  // gravado como receita: é calculado na hora (SALDO_ANT), uma vez só.
   N.receitas=recReais(N.receitas);
-  if(!N.receitasFixas||N.receitasFixas.length===0){
-    N.receitasFixas=await buscarReceitasFixasAnteriores();
-  }
+  if(!N.receitasFixas||N.receitasFixas.length===0)N.receitasFixas=receitasFixasAnteriores(M,ref);
   // "A receber" que ainda não foi recebido no mês anterior continua
   // aparecendo nos meses seguintes, até você marcar como recebido (removendo).
   if(!N.areceber||N.areceber.length===0){
-    N.areceber=await buscarAReceberAnterior();
+    N.areceber=aReceberAnterior(M,ref);
     // Mês novo: as receitas fixas entram como previstas em "A receber" e só
     // viram receita quando você marca o ✓.
-    if(!data?.dados)N.areceber=[...N.areceber,...(N.receitasFixas||[]).map(x=>({...x,fixa:true}))];
+    if(!tem)N.areceber=[...N.areceber,...(N.receitasFixas||[]).map(x=>({...x,fixa:true}))];
   }
   // Mês novo (ainda não salvo): já nasce com as contas fixas e as parcelas
   // do mês anterior, todas como não pagas. Parcelas avançam 1 (ex.: 3/12 vira 4/12)
   // e as que já terminaram não são copiadas.
-  if(!data?.dados){
-    const ant=await buscarDadosMesAnterior();
+  if(!tem){
+    const ant=M[mk(prv(ref))]?copia(M[mk(prv(ref))]):null;
     if(ant){
       const limpo=x=>{const{linha,pix,boleto,vencData,ref,obs,...r}=x;return r;}; // código de barras e vencimento mudam todo mês
       if(!N.fixas.length)N.fixas=(ant.fixas||[]).map(x=>({...limpo(x),pago:false}));
@@ -567,82 +589,100 @@ async function loadData(){
       if(!N.parcelas.length)N.parcelas=(ant.parcelas||[]).filter(p=>{if(p.unica)return false;if(!p.parcAtual&&!p.venc&&!p.vencData)return false;const[a,t]=String(p.parcAtual||'').split('/').map(Number);return !(a&&t&&a>=t);}).map(p=>{const[a,t]=String(p.parcAtual||'').split('/').map(Number);return{...limpo(p),pago:false,parcAtual:a&&t?`${a+1}/${t}`:p.parcAtual};});
     }
   }
-  const M=await carregarMeses();
-  if(seq!==LOAD_SEQ)return;
-  D=N;MESES=M;SALDO_ANT=calcSaldoAnt();
+  D=N;MESES=M;D_MES=mes;D_UID=uid;D_TEM=tem;D_BASE=canon(tem?M[mes]:null);dirty=false;D_OK=true;
+  SALDO_ANT=calcSaldoAnt();
 }
-async function buscarDadosMesAnterior(){
-  try{
-    const{data,error}=await withTimeout(sb.from('meses').select('dados').eq('user_id',USER.id).eq('mes',mk(prv(MA))).maybeSingle());
-    if(error||!data?.dados)return null;
-    return data.dados;
-  }catch(e){return null;}
-}
-async function buscarReceitasFixasAnteriores(){
-  let cursor=prv(MA);
-  for(let i=0;i<12;i++){
-    try{
-      const{data,error}=await withTimeout(sb.from('meses').select('dados').eq('user_id',USER.id).eq('mes',mk(cursor)).maybeSingle());
-      if(!error&&data?.dados?.receitasFixas?.length){
-        return data.dados.receitasFixas.map(x=>({...x}));
-      }
-    }catch(e){/* mês com erro ao buscar, tenta o anterior */}
-    cursor=prv(cursor);
-  }
+function receitasFixasAnteriores(M,ref){
+  let cursor=prv(ref);
+  for(let i=0;i<12;i++){const d=M[mk(cursor)];if(d&&d.receitasFixas&&d.receitasFixas.length)return copia(d.receitasFixas);cursor=prv(cursor);}
   return[];
 }
-async function buscarSaldoMesAnterior(){
-  try{
-    const{data,error}=await withTimeout(sb.from('meses').select('dados').eq('user_id',USER.id).eq('mes',mk(prv(MA))).maybeSingle());
-    if(error||!data?.dados)return null;
-    const d=data.dados;
-    const rec=soma(d.receitas)+soma(lvRec(mk(prv(MA))));
-    const desp=soma(d.fixas)+soma(d.variaveis)+soma(d.parcelas);
-    return Math.round((rec-desp)*100)/100;
-  }catch(e){return null;}
+function aReceberAnterior(M,ref){
+  if(mk(ref)===LV_INICIO)return[]; // a partir daqui os clientes vêm do sistema da La Vie
+  const d=M[mk(prv(ref))];
+  if(!d||!d.areceber||!d.areceber.length)return[];
+  return copia(d.areceber.filter(x=>!x.fixa));
 }
-async function buscarAReceberAnterior(){
-  if(mk(MA)===LV_INICIO)return[]; // a partir daqui os clientes vêm do sistema da La Vie
+// Confere se a sessão do navegador ainda é da mesma conta. Se outra conta entrou
+// em outra aba, recarrega a página antes de qualquer gravação.
+async function sessaoConfere(uid){
+  try{const{data}=await sb.auth.getSession();const s=data&&data.session;
+    if(s&&s.user.id===uid)return true;
+    if(s&&s.user.id!==uid){dirty=false;D_OK=false;location.reload();}
+  }catch(e){}
+  return false;
+}
+async function conflitoMes(){
+  dirty=false;D_OK=false;
+  avisoFixo('Este mês foi alterado em outro lugar (bot do Telegram ou outro aparelho). Para não apagar nada, ele foi recarregado. Confira e refaça a última alteração.');
+  try{await loadData();}catch(e){avisoFixo('O mês mudou em outro lugar e não recarregou ('+e.message+'). A edição fica travada até carregar.',tentarCarregar);}
+  render();
+}
+async function tentarCarregar(){
+  esconderAviso();
+  try{await loadData();}catch(e){avisoFixo('O mês não carregou ('+e.message+'). A edição fica travada até carregar.',tentarCarregar);}
+  render();
+}
+// Grava o mês carregado (D_MES, da conta D_UID), nunca o mês que está na tela.
+// Antes, busca a linha atual no banco e compara com a cópia de quando carregou.
+async function gravarMes(){
+  while(saving)await new Promise(r=>setTimeout(r,150));
+  if(!dirty)return true;
+  if(!USER||!D_OK||!D_MES)return false;
+  saving=true;
+  const alvo=D,mes=D_MES,uid=D_UID,seq=EDIT_SEQ;
   try{
-    const{data,error}=await withTimeout(sb.from('meses').select('dados').eq('user_id',USER.id).eq('mes',mk(prv(MA))).maybeSingle());
-    if(error||!data?.dados?.areceber?.length)return[];
-    return data.dados.areceber.filter(x=>!x.fixa).map(x=>({...x}));
-  }catch(e){return[];}
+    if(!(await sessaoConfere(uid)))return false;
+    const{data:atual,error:e1}=await withTimeout(sb.from('meses').select('dados').eq('user_id',uid).eq('mes',mes).maybeSingle());
+    if(e1)throw e1;
+    if(D!==alvo)return false;
+    if(canon(atual?(atual.dados||{}):null)!==D_BASE){await conflitoMes();return false;}
+    const dados=copia(alvo);
+    let r;
+    if(D_TEM)r=await withTimeout(sb.from('meses').update({dados}).eq('user_id',uid).eq('mes',mes).select('dados'));
+    else r=await withTimeout(sb.from('meses').insert({user_id:uid,mes,dados}).select('dados'));
+    if(r.error){if(r.error.code==='23505'){await conflitoMes();return false;}throw r.error;}
+    const salvo=r.data&&r.data[0];
+    if(!salvo)throw new Error('o banco não confirmou a gravação');
+    if(D===alvo){D_BASE=canon(salvo.dados||{});D_TEM=true;}
+    MESES[mes]=salvo.dados||{};
+    if(EDIT_SEQ===seq)dirty=false;
+    esconderAviso();
+    return true;
+  }catch(e){
+    console.error('Salvamento falhou:',e);
+    avisoFixo('Não salvo. Sem conexão? O que você digitou continua na tela e o app tenta de novo sozinho.',()=>gravarMes(),'Salvar agora');
+    return false;
+  }finally{saving=false;}
 }
 async function salvarMes(){
-  if(saving)return;saving=true;
-  const fab=document.getElementById('fab');fab.innerHTML='<span class="spin"></span> Salvando...';fab.disabled=true;
-  try{
-    const{error}=await withTimeout(sb.from('meses').upsert({user_id:USER.id,mes:mk(MA),dados:D},{onConflict:'user_id,mes'}));
-    if(error)throw error;
-    dirty=false;
+  const fab=document.getElementById('fab');
+  if(!D_OK){toast('O mês não carregou. Use "Tentar de novo" no aviso do topo.','err');return;}
+  if(fab.disabled)return;
+  fab.innerHTML='<span class="spin"></span> Salvando...';fab.disabled=true;
+  marcarSujo();
+  const ok=await gravarMes();
+  if(ok){
     fab.innerHTML=`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg> Salvo!`;
     fab.style.background='#1D9E75';
     toast('Mês salvo com sucesso.','ok');
-  }catch(e){
-    fab.innerHTML='Erro ao salvar';
+  }else{
+    fab.innerHTML='Não salvo';
     fab.style.background='var(--red)';
-    toast('Erro ao salvar: '+e.message,'err');
   }
-  setTimeout(()=>{setFab();fab.disabled=false;saving=false;},2500);
+  setTimeout(setFab,2500);
 }
-// Salva em segundo plano, sem mexer no botão nem incomodar com pop-ups —
-// usado pelo autosave e antes de trocar de mês/sair, pra nunca perder o
-// que já foi digitado só porque esqueceu de apertar "Salvar mês".
-async function salvarSilencioso(){
-  if(!USER||saving)return;
-  try{
-    const{error}=await sb.from('meses').upsert({user_id:USER.id,mes:mk(MA),dados:D},{onConflict:'user_id,mes'});
-    if(error)throw error;
-    dirty=false;
-  }catch(e){
-    console.error('Autosave falhou, vai tentar de novo em breve:',e);
-  }
-}
-setInterval(()=>{if(dirty)salvarSilencioso();},8000);
+// Salvamento automático: só quando houve edição de verdade e o mês carregou.
+setInterval(()=>{if(dirty&&!saving&&D_OK)gravarMes();},8000);
 async function mudaMes(d){
-  if(dirty)await salvarSilencioso();
-  MA=d>0?nxt(MA):prv(MA);document.getElementById('mm').textContent=ml(MA);try{await loadLV();await loadData();}catch(e){toast('Erro ao carregar mês: '+e.message,'err');}render();
+  if(MUDANDO)return;MUDANDO=true;
+  try{
+    if(dirty&&!(await gravarMes())&&dirty){avisoFixo('Não salvo. Sem conexão? O mês não foi trocado para não perder o que você digitou.',()=>mudaMes(d),'Tentar de novo');return;}
+    MA=d>0?nxt(MA):prv(MA);document.getElementById('mm').textContent=ml(MA);D_OK=false;render();
+    try{await loadLV();await loadData();esconderAviso();}
+    catch(e){avisoFixo('O mês não carregou ('+e.message+'). A edição fica travada até carregar.',tentarCarregar);}
+    render();
+  }finally{MUDANDO=false;}
 }
 
 async function loadProcs(){if(!USER)return;const{data,error}=await withTimeout(sb.from('processos').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;PROCS=data||[];}
@@ -664,19 +704,15 @@ async function deleteProc(i){const id=PROCS[i]&&PROCS[i].id;if(!id)return;if(!co
 async function loadDividas(){if(!USER)return;const{data,error}=await withTimeout(sb.from('dividas').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;DIVIDAS=data||[];}
 
 async function loadNaoPagosMesAnterior(){
-  try{
-    const mesAnt=prv(MA);
-    const{data,error}=await withTimeout(sb.from('meses').select('dados').eq('user_id',USER.id).eq('mes',mk(mesAnt)).maybeSingle());
-    if(error||!data?.dados)return[];
-    const D2=data.dados;
-    const naoPagos=[];
-    [...(D2.fixas||[]),...(D2.variaveis||[]),...(D2.parcelas||[])].forEach(x=>{
-      if(!x.pago&&x.desc&&x.valor){
-        naoPagos.push({desc:x.desc,valor:x.valor,cat:x.cat||'Outros',mes:MN[mesAnt.m]+'/'+mesAnt.y});
-      }
-    });
-    return naoPagos;
-  }catch(e){return[];}
+  const mesAnt=prv(MA),D2=MESES[mk(mesAnt)];
+  if(!D_OK||!D2)return[];
+  const naoPagos=[];
+  [...(D2.fixas||[]),...(D2.variaveis||[]),...(D2.parcelas||[])].forEach(x=>{
+    if(!x.pago&&x.desc&&x.valor){
+      naoPagos.push({desc:x.desc,valor:x.valor,cat:x.cat||'Outros',mes:MN[mesAnt.m]+'/'+mesAnt.y});
+    }
+  });
+  return naoPagos;
 }
 async function salvarDivida(){
   const cred=document.getElementById('dcred').value.trim();if(!cred){alert('Credor obrigatório.');return;}
@@ -796,7 +832,7 @@ function openDivModal(d=null){
 }
 function marcarPago(tipo,i){
   const item=D[tipo][i];
-  item.pago=!item.pago;
+  item.pago=!item.pago;marcarSujo();
   if(item.pago){if(mk(MA)!==hojeISO().slice(0,7))item.pagoEm=hojeISO();}else delete item.pagoEm;
   if(tipo==='fixas'||tipo==='parcelas'){rFixas();}
   else if(tipo==='variaveis'){rlV();rVariaveis();}
@@ -855,22 +891,21 @@ function fecharTudoQueEstaAberto(){
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') fecharTudoQueEstaAberto();
-  else if (document.visibilityState === 'hidden' && dirty) salvarSilencioso();
+  else if (document.visibilityState === 'hidden' && dirty) gravarMes();
 });
 window.addEventListener('pageshow', fecharTudoQueEstaAberto);
-window.addEventListener('beforeunload', () => { if (dirty) salvarSilencioso(); });
+window.addEventListener('beforeunload', () => { if (dirty) gravarMes(); });
 
-// Marca "tem coisa não salva" em qualquer edição dentro do app (texto, número,
-// select, checkbox de pago/fixa/recebido), pra alimentar o autosave — em vez
-// de precisar lembrar de marcar isso em cada campo um por um.
-document.getElementById('main').addEventListener('input', () => { dirty = true; });
-document.getElementById('main').addEventListener('change', () => { dirty = true; });
-document.getElementById('main').addEventListener('click', (e) => {
-  if (e.target.closest('.tgl, .btn-ghost, .btn')) dirty = true;
-});
+// Marca "tem coisa não salva" só quando um campo muda de fato. Os botões que
+// mudam dados (pago, recebido, adicionar, excluir) chamam marcarSujo() direto.
+document.getElementById('main').addEventListener('input', marcarSujo);
+document.getElementById('main').addEventListener('change', marcarSujo);
 
+const MES_PG={resumo:'Resumo',receitas:'Receitas',fixas:'Contas fixas',variaveis:'Variáveis'};
 function render(){
   ['resumo','receitas','fixas','variaveis','processos','dividas','comprovantes'].forEach(p=>document.getElementById('pg-'+p).style.display=p===CP?'block':'none');
+  // Enquanto o mês não carregou, nada do mês aparece nem pode ser editado.
+  if(MES_PG[CP]&&!D_OK){document.getElementById('pg-'+CP).innerHTML=hdr(MES_PG[CP],ml(MA))+'<div class="card"><p style="font-size:13px;color:var(--muted)">Mês ainda não carregado. Enquanto isso, nada pode ser editado aqui.</p></div>';return;}
   if(CP==='resumo')rResumo();else if(CP==='receitas')rReceitas();else if(CP==='fixas')rFixas();else if(CP==='variaveis')rVariaveis();else if(CP==='processos')rProcessos();else if(CP==='dividas')rDividas();else if(CP==='comprovantes')rComprovantes();
 }
 
@@ -1051,13 +1086,13 @@ function rlR(t,id){
   el.innerHTML=D[t].map((x,i)=>`<div class="frow-rec" style="margin-bottom:4px"><input type="text" value="${esc(x.desc)}" placeholder="Descrição" oninput="D['${t}'][${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D['${t}'][${i}].valor=parseFloat(this.value)||0"><select class="htipo" onchange="D['${t}'][${i}].tipo=this.value">${tSel(x.tipo||'La Vie')}</select><button class="btn-ghost" onclick="del('${t}',${i})">${trash}</button></div>`).join('');
 }
 function marcarRecebido(i){
-  const item=D.areceber.splice(i,1)[0];
+  const item=D.areceber.splice(i,1)[0];marcarSujo();
   D.receitas.push({desc:item.desc,valor:item.valor,tipo:item.tipo});
   rlR('areceber','lar');
   rlR('receitas','lr');
   toast('Movido para Confirmadas — não esquece de salvar o mês.','ok');
 }
-function addR(t){D[t].push({desc:'',valor:0,tipo:'La Vie'});rlR(t,t==='receitas'?'lr':t==='areceber'?'lar':'lrf');}
+function addR(t){marcarSujo();D[t].push({desc:'',valor:0,tipo:'La Vie'});rlR(t,t==='receitas'?'lr':t==='areceber'?'lar':'lrf');}
 function rFixas(){
   const pago=D.fixas.filter(x=>x.pago).reduce((s,x)=>s+(parseFloat(x.valor)||0),0)+D.parcelas.filter(x=>x.pago).reduce((s,x)=>s+(parseFloat(x.valor)||0),0);
   const aberto=D.fixas.filter(x=>!x.pago).reduce((s,x)=>s+(parseFloat(x.valor)||0),0)+D.parcelas.filter(x=>!x.pago).reduce((s,x)=>s+(parseFloat(x.valor)||0),0);
@@ -1070,7 +1105,7 @@ function rFixas(){
   rlF();rlP();
 }
 function rlF(){const el=document.getElementById('lf');if(!el)return;el.innerHTML=D.fixas.map((x,i)=>`<div class="frow-fix${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('fixas',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Aluguel" oninput="D.fixas[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.fixas[${i}].valor=parseFloat(this.value)||0"><select class="hcat" onchange="D.fixas[${i}].cat=this.value">${catSel(x.cat||'Moradia')}</select><input type="number" class="hvenc" value="${esc(x.venc||'')}" placeholder="Dia" min="1" max="31" oninput="D.fixas[${i}].venc=parseInt(this.value)||null"><button class="btn-ghost" onclick="del('fixas',${i})">${trash}</button></div>${bolLinha('fixas',i)}`).join('');}
-function addF(){D.fixas.push({desc:'',valor:0,cat:'Moradia',venc:null});rlF();}
+function addF(){marcarSujo();D.fixas.push({desc:'',valor:0,cat:'Moradia',venc:null});rlF();}
 function rVariaveis(){
   const pago=D.variaveis.filter(x=>x.pago).reduce((s,x)=>s+(parseFloat(x.valor)||0),0);
   const aberto=D.variaveis.filter(x=>!x.pago).reduce((s,x)=>s+(parseFloat(x.valor)||0),0);
@@ -1078,10 +1113,10 @@ function rVariaveis(){
   `<div class="sbar2"><div class="sitem pg"><div style="font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:500">✓ Pago</div><div style="font-family:'DM Serif Display',serif;font-size:22px;color:var(--green)">${fmt(pago)}</div><div style="font-size:12px;color:var(--muted);margin-top:3px">${D.variaveis.filter(x=>x.pago).length} lançamentos</div></div><div class="sitem ab"><div style="font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:500">⏳ Em aberto</div><div style="font-family:'DM Serif Display',serif;font-size:22px;color:var(--amber)">${fmt(aberto)}</div><div style="font-size:12px;color:var(--muted);margin-top:3px">${D.variaveis.filter(x=>!x.pago).length} lançamentos</div></div></div>`+
   `<div class="card"><div class="ct">Variáveis <span class="badge bgr">${fmt(soma(D.variaveis))}</span></div><div class="fhead fh-fix"><span></span><span>Descrição</span><span>Valor (R$)</span><span class="hcat">Categoria</span><span class="hvenc">Venc.</span><span></span></div><div id="lv"></div><button class="btn" onclick="addV()" style="margin-top:10px">+ Adicionar</button></div>`;rlV();}
 function rlV(){const el=document.getElementById('lv');if(!el)return;el.innerHTML=D.variaveis.map((x,i)=>`<div class="frow-fix${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('variaveis',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Supermercado" oninput="D.variaveis[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.variaveis[${i}].valor=parseFloat(this.value)||0"><select class="hcat" onchange="D.variaveis[${i}].cat=this.value">${catSel(x.cat||'Alimentação')}</select><input type="number" class="hvenc" value="${esc(x.venc||'')}" placeholder="Dia" min="1" max="31" oninput="D.variaveis[${i}].venc=parseInt(this.value)||null"><button class="btn-ghost" onclick="del('variaveis',${i})">${trash}</button></div>${bolLinha('variaveis',i)}`).join('');}
-function addV(){D.variaveis.push({desc:'',valor:0,cat:'Alimentação',venc:null});rlV();}
+function addV(){marcarSujo();D.variaveis.push({desc:'',valor:0,cat:'Alimentação',venc:null});rlV();}
 function rlP(){const el=document.getElementById('lp');if(!el)return;el.innerHTML=D.parcelas.map((x,i)=>`<div class="frow-parc${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('parcelas',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Cartão Santander" oninput="D.parcelas[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.parcelas[${i}].valor=parseFloat(this.value)||0"><input type="text" class="hpn" value="${esc(x.parcAtual||'')}" placeholder="3/12" oninput="D.parcelas[${i}].parcAtual=this.value"><input type="number" class="hpt" value="${esc(x.parcTotal||'')}" placeholder="12" oninput="D.parcelas[${i}].parcTotal=parseInt(this.value)||0"><button class="btn-ghost" onclick="del('parcelas',${i})">${trash}</button></div>${bolLinha('parcelas',i)}`).join('');}
-function addP(){D.parcelas.push({desc:'',valor:0,parcAtual:'',parcTotal:0});rlP();}
-function del(t,i){D[t].splice(i,1);render();}
+function addP(){marcarSujo();D.parcelas.push({desc:'',valor:0,parcAtual:'',parcTotal:0});rlP();}
+function del(t,i){marcarSujo();D[t].splice(i,1);render();}
 
 async function importarNaoPagos(){
   const itens=window._naoPagos||[];
