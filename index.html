@@ -237,12 +237,8 @@ textarea{resize:vertical;min-height:70px;}
   <div class="auth-card">
     <div class="auth-logo">finn<span>.</span></div>
     <div class="auth-sub">Finanças &amp; Processos</div>
-    <div class="auth-tabs">
-      <button class="auth-tab on" onclick="authTab('login')">Entrar</button>
-    </div>
     <div class="field"><label>E-mail</label><input type="text" id="ae" placeholder="seu@email.com" onkeydown="if(event.key==='Enter')authSubmit()"></div>
     <div class="field"><label>Senha</label><input type="password" id="ap" placeholder="••••••••" onkeydown="if(event.key==='Enter')authSubmit()"></div>
-    <div id="anf" class="field" style="display:none"><label>Nome</label><input type="text" id="an" placeholder="Seu nome"></div>
     <button class="btn-full" id="ab" onclick="authSubmit()">Entrar</button>
     <div class="auth-msg" id="am"></div>
   </div>
@@ -502,57 +498,78 @@ function lvAR(mes){mes=mes||mk(MA);const at=lvMesHoje();if(mes<LV_INICIO||mes<at
 function lvLabel(x){return(x.empresa?x.empresa+': ':'')+(x.descricao||'');}
 let CP='resumo',saving=false,editProcId=null,editDivId=null,pendingFile=null;
 
-let AM='login';
-function authTab(m){AM=m;document.querySelectorAll('.auth-tab').forEach((b,i)=>b.classList.toggle('on',(i===0&&m==='login')||(i===1&&m==='signup')));document.getElementById('ab').textContent=m==='login'?'Entrar':'Criar conta';document.getElementById('anf').style.display=m==='signup'?'block':'none';showMsg('','');}
 function showMsg(t,type){const e=document.getElementById('am');e.textContent=t;e.className='auth-msg'+(t?' '+type:'');e.style.display=t?'block':'none';}
 async function authSubmit(){
   const email=document.getElementById('ae').value.trim(),pass=document.getElementById('ap').value,btn=document.getElementById('ab');
   if(!email||!pass){showMsg('Preencha e-mail e senha.','err');return;}
   btn.innerHTML='<span class="spin"></span>';btn.disabled=true;
   try{
-    if(AM==='login'){
-      const{error}=await withTimeout(sb.auth.signInWithPassword({email,password:pass}));
-      if(error){showMsg('E-mail ou senha incorretos.','err');btn.innerHTML='Entrar';btn.disabled=false;}
-    } else {
-      const name=document.getElementById('an').value.trim();
-      const{error}=await withTimeout(sb.auth.signUp({email,password:pass,options:{data:{name}}}));
-      if(error){showMsg(error.message,'err');btn.textContent='Criar conta';btn.disabled=false;}
-      else{showMsg('Conta criada! Verifique seu e-mail.','ok');btn.textContent='Criar conta';btn.disabled=false;}
-    }
+    const{error}=await withTimeout(sb.auth.signInWithPassword({email,password:pass}));
+    if(error){showMsg('E-mail ou senha incorretos.','err');btn.innerHTML='Entrar';btn.disabled=false;}
   }catch(e){
     showMsg(e.message||'Erro de conexão.','err');
-    btn.innerHTML=AM==='login'?'Entrar':'Criar conta';btn.disabled=false;
+    btn.innerHTML='Entrar';btn.disabled=false;
   }
 }
-async function logout(){await sb.auth.signOut();location.reload();}
+// Limpa da memória tudo o que é da conta (dados, rascunhos e a chave do cofre).
+function limparEstado(){
+  dirty=false;D_OK=false;USER=null;D=vazioMes();MESES={};PROCS=[];DIVIDAS=[];COMPS=[];LV=[];LV_OK=false;
+  if(typeof trancarCofre==='function')trancarCofre();
+  try{sessionStorage.clear();}catch(e){}
+}
+// Sair funciona mesmo sem internet: tenta avisar o servidor (até 3 s) e sempre
+// apaga a sessão deste aparelho.
+async function logout(){
+  if(dirty&&D_OK){
+    const ok=await Promise.race([gravarMes(),new Promise(r=>setTimeout(()=>r(false),5000))]);
+    if(!ok&&!confirm('Há alterações que não foram salvas. Sair mesmo assim?'))return;
+  }
+  limparEstado();
+  try{await withTimeout(sb.auth.signOut(),3000);}catch(e){}
+  try{await sb.auth.signOut({scope:'local'});}catch(e){}
+  try{Object.keys(localStorage).filter(k=>k.startsWith('sb-')).forEach(k=>localStorage.removeItem(k));}catch(e){}
+  location.reload();
+}
 
-sb.auth.onAuthStateChange(async(_,session)=>{
+// Eventos de login: decide pela conta, não pelo nome do evento (o supabase-js
+// manda SIGNED_IN de novo ao voltar para a aba e renova o token a cada hora).
+// Mesma conta: só atualiza o usuário, sem recarregar nada no meio da edição.
+// Outra conta (login em outra aba): recarrega a página antes de qualquer gravação.
+// Sem sessão: limpa a memória e recarrega.
+sb.auth.onAuthStateChange((ev,session)=>{setTimeout(()=>tratarAuth(ev,session),0);});
+async function tratarAuth(ev,session){
   try{
-    if(session){
-      USER=session.user;
-      const av=USER.user_metadata?.name?USER.user_metadata.name[0].toUpperCase():USER.email[0].toUpperCase();
-      document.getElementById('uav').textContent=av;
-      document.getElementById('ue').textContent=USER.email;
-      document.getElementById('mm').textContent=ml(MA);
-      document.getElementById('auth-screen').style.display='none';
-      document.getElementById('app-screen').classList.add('visible');
-      try{await Promise.all([loadData().catch(e=>{avisoFixo('O mês não carregou ('+e.message+'). A edição fica travada até carregar.',tentarCarregar);}),loadProcs(),loadComps(),loadDividas()]);}catch(e){console.error('load error',e);toast('Alguns dados não carregaram: '+e.message,'err');}
-      try{render();}catch(e){console.error('render error',e);}
-    } else {
+    if(!session){
+      if(USER){limparEstado();location.reload();return;}
       document.getElementById('auth-screen').style.display='flex';
+      return;
     }
+    if(USER&&USER.id!==session.user.id){limparEstado();location.reload();return;}
+    if(USER){USER=session.user;return;}
+    USER=session.user;
+    const av=USER.user_metadata?.name?USER.user_metadata.name[0].toUpperCase():USER.email[0].toUpperCase();
+    document.getElementById('uav').textContent=av;
+    document.getElementById('ue').textContent=USER.email;
+    document.getElementById('mm').textContent=ml(MA);
+    document.getElementById('auth-screen').style.display='none';
+    document.getElementById('app-screen').classList.add('visible');
+    try{await Promise.all([loadData().catch(e=>{avisoFixo('O mês não carregou ('+e.message+'). A edição fica travada até carregar.',tentarCarregar);}),loadProcs(),loadComps(),loadDividas()]);}catch(e){console.error('load error',e);toast('Alguns dados não carregaram: '+e.message,'err');}
+    try{render();}catch(e){console.error('render error',e);}
   }catch(e){console.error('auth error',e);}
   finally{
     const l=document.getElementById('loading');
     if(l) l.style.display='none';
   }
-});
-setTimeout(()=>{
+}
+// Se em 5 s nada respondeu: só mostra o login se não houver sessão salva.
+setTimeout(async()=>{
   const l=document.getElementById('loading');
   if(l) l.style.display='none';
-  const auth=document.getElementById('auth-screen');
   const app=document.getElementById('app-screen');
-  if(auth&&app&&!app.classList.contains('visible')){auth.style.display='flex';}
+  if(!app||app.classList.contains('visible'))return;
+  let s=null;try{s=(await withTimeout(sb.auth.getSession(),3000)).data.session;}catch(e){}
+  if(s){if(!USER)tratarAuth('INITIAL_SESSION',s);}
+  else if(!app.classList.contains('visible'))document.getElementById('auth-screen').style.display='flex';
 },5000);
 
 let LOAD_SEQ=0;
