@@ -3,7 +3,7 @@
 // Propositalmente NÃO mexe em chamadas para o Supabase (auth, banco, storage)
 // nem em domínios externos — só cuida dos arquivos do próprio app.
 
-const CACHE_NAME = 'fin-app-shell-v2';
+const CACHE_NAME = 'fin-app-shell-v3'; // trocar a cada versão do app
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -39,7 +39,11 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(
       fetch(e.request)
         .then((res) => {
-          caches.open(CACHE_NAME).then((c) => c.put('/index.html', res.clone()));
+          // Clona antes de devolver a resposta e só guarda página que respondeu certo.
+          if (res.ok) {
+            const copia = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put('/index.html', copia));
+          }
           return res;
         })
         .catch(() => caches.match('/index.html'))
