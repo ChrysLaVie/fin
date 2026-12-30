@@ -395,7 +395,9 @@ const prv=x=>x.m===0?{y:x.y-1,m:11}:{y:x.y,m:x.m-1};
 const soma=a=>(a||[]).reduce((s,x)=>s+(parseFloat(x.valor)||0),0);
 const fmt=v=>'R$ '+Math.round(v||0).toLocaleString('pt-BR');
 const fd=v=>(parseFloat(v)||0).toFixed(2);
-const fd2=v=>{if(!v)return'—';const[y,m,d]=v.split('-');return`${d}/${m}/${y}`;};
+const fd2=v=>{if(!v)return'—';const[y,m,d]=String(v).split('-');return esc(`${d}/${m}/${y}`);};
+// Link vindo do banco só vira link se for http ou https (nada de javascript:)
+const urlSegura=u=>{const s=String(u||'').trim();return /^https?:\/\//i.test(s)?s:'';};
 // Boletos: código de barras (linha digitável), vencimento e arquivo do boleto
 function fmtLinha(l){l=String(l||'').replace(/\D/g,'');if(l.length===47)return`${l.slice(0,5)}.${l.slice(5,10)} ${l.slice(10,15)}.${l.slice(15,21)} ${l.slice(21,26)}.${l.slice(26,32)} ${l[32]} ${l.slice(33)}`;if(l.length===48)return l.match(/.{12}/g).join(' ');return l;}
 async function copiarPix(l){try{await navigator.clipboard.writeText(String(l||''));toast('Pix copia e cola copiado. É só colar no app do banco.','ok');}catch(e){window.prompt('Copie o Pix copia e cola:',l);}}
@@ -403,7 +405,9 @@ async function copiarLinha(l){const v=String(l||'').replace(/\D/g,'');try{await 
 function vencDe(x){if(x.vencData){const[y,m,d]=x.vencData.split('-').map(Number);return new Date(y,m-1,d);}if(x.venc)return new Date(MA.y,MA.m,x.venc);return null;}
 function diasAte(dt){const h=new Date(hoje.getFullYear(),hoje.getMonth(),hoje.getDate());return Math.round((dt-h)/86400000);}
 function vencTxt(x){const dt=vencDe(x);if(!dt)return null;const d=diasAte(dt),dd=String(dt.getDate()).padStart(2,'0')+'/'+String(dt.getMonth()+1).padStart(2,'0');if(d<0)return{t:`Venceu ${dd} (há ${-d}d)`,u:true};if(d===0)return{t:`Vence hoje`,u:true};if(d<=7)return{t:`Vence ${dd} (em ${d}d)`,u:true};return{t:`Vence ${dd}`,u:false};}
-function bolLinha(t,i){const x=D[t][i];if(!x||x.pago||(!x.linha&&!x.pix&&!x.boleto&&!x.obs))return'';const v=vencTxt(x);return`<div class="bol">${v?`<span class="vt${v.u?' urg':''}">${v.t}</span>`:''}${x.linha?`<code>${esc(fmtLinha(x.linha))}</code><button class="bk" onclick="copiarLinha('${esc(x.linha)}')">Copiar código</button>`:''}${x.pix?`<button class="bk" onclick="copiarPix('${esc(x.pix)}')">Copiar Pix</button>`:''}${x.boleto?`<a class="bk" href="${esc(x.boleto)}" target="_blank" rel="noopener" onclick="return abrirArquivo(event,this.getAttribute('href'))">Ver boleto</a>`:''}${x.obs?`<span>${esc(x.obs)}</span>`:''}</div>`;}
+// Valor do banco nunca vai dentro do onclick: o botão passa só a lista e o índice.
+function copiarCampo(x,campo){if(!x)return;if(campo==='pix')copiarPix(x.pix);else copiarLinha(x.linha);}
+function bolLinha(t,i){const x=D[t][i];if(!x||x.pago||(!x.linha&&!x.pix&&!x.boleto&&!x.obs))return'';const v=vencTxt(x),bol=urlSegura(x.boleto);return`<div class="bol">${v?`<span class="vt${v.u?' urg':''}">${esc(v.t)}</span>`:''}${x.linha?`<code>${esc(fmtLinha(x.linha))}</code><button class="bk" onclick="copiarCampo(D.${t}[${i}],'linha')">Copiar código</button>`:''}${x.pix?`<button class="bk" onclick="copiarCampo(D.${t}[${i}],'pix')">Copiar Pix</button>`:''}${bol?`<a class="bk" href="${esc(bol)}" target="_blank" rel="noopener noreferrer" onclick="return abrirArquivo(event,this.getAttribute('href'))">Ver boleto</a>`:''}${x.obs?`<span>${esc(x.obs)}</span>`:''}</div>`;}
 
 const esc=s=>(s===null||s===undefined?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const diffD=v=>{if(!v)return null;const d=new Date(v+'T00:00:00');const t=new Date();t.setHours(0,0,0,0);return Math.round((d-t)/86400000);};
@@ -433,6 +437,7 @@ let USER=null,hoje=new Date(),MA={y:hoje.getFullYear(),m:hoje.getMonth()};
 let dirty=false;
 let D={fixas:[],variaveis:[],parcelas:[],receitas:[],areceber:[],receitasFixas:[]};
 let PROCS=[],DIVIDAS=[],COMPS=[];
+let R_VENC=[],R_ATRAS=[]; // listas do Resumo, para os botões passarem só o índice
 // Saldo que passa de um mês para o outro (regime de caixa): conta só o que
 // entrou e o que foi pago, no mês em que entrou ou foi pago. Conta que fica
 // em aberto não mexe no saldo; quando for paga, sai no mês do pagamento.
@@ -450,7 +455,8 @@ function entradasNoMes(m){const d=dadosDe(m);return soma(recReais(d.receitas))+s
 function calcSaldoAnt(){const at=mk(MA);let s=0;mesesConhecidos().filter(m=>m<at).forEach(m=>{s+=entradasNoMes(m)-pagosNoMes(m);});return Math.round(s*100)/100;}
 function atrasadas(){const at=mk(MA),out=[];for(const[mes,d] of Object.entries(MESES)){if(mes>=at)continue;['fixas','variaveis','parcelas'].forEach(t=>(d[t]||[]).forEach((x,i)=>{if(!x.pago&&(parseFloat(x.valor)||0)>0)out.push({...x,_mes:mes,_t:t,_i:i});}));}return out.sort((a,b)=>a._mes<b._mes?-1:a._mes>b._mes?1:0);}
 async function carregarMeses(){const{data,error}=await withTimeout(sb.from('meses').select('mes,dados').eq('user_id',USER.id));if(error)throw error;const M={};(data||[]).forEach(r=>{M[r.mes]=r.dados||{};});return M;}
-async function pagarAtrasada(mes,t,i){
+async function pagarAtrasada(n){
+  const a=R_ATRAS[n];if(!a)return;const mes=a._mes,t=a._t,i=a._i;
   const d=MESES[mes];if(!d||!d[t]||!d[t][i])return;const x=d[t][i];
   x.pago=true;x.pagoEm=hojeISO();
   const{error}=await sb.from('meses').upsert({user_id:USER.id,mes,dados:d},{onConflict:'user_id,mes'});
@@ -653,7 +659,7 @@ async function salvarProcesso(){
   }catch(e){toast('Erro ao salvar processo: '+e.message,'err');}
   btn.textContent=orig;btn.disabled=false;
 }
-async function deleteProc(id){if(!confirm('Excluir processo?'))return;try{const{error}=await withTimeout(sb.from('processos').delete().eq('id',id).eq('user_id',USER.id));if(error)throw error;await loadProcs();render();toast('Processo excluído.','ok');}catch(e){toast('Erro ao excluir: '+e.message,'err');}}
+async function deleteProc(i){const id=PROCS[i]&&PROCS[i].id;if(!id)return;if(!confirm('Excluir processo?'))return;try{const{error}=await withTimeout(sb.from('processos').delete().eq('id',id).eq('user_id',USER.id));if(error)throw error;await loadProcs();render();toast('Processo excluído.','ok');}catch(e){toast('Erro ao excluir: '+e.message,'err');}}
 
 async function loadDividas(){if(!USER)return;const{data,error}=await withTimeout(sb.from('dividas').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;DIVIDAS=data||[];}
 
@@ -685,7 +691,7 @@ async function salvarDivida(){
   }catch(e){toast('Erro ao salvar dívida: '+e.message,'err');}
   btn.textContent=orig;btn.disabled=false;
 }
-async function deleteDivida(id){if(!confirm('Excluir dívida?'))return;try{const{error}=await withTimeout(sb.from('dividas').delete().eq('id',id).eq('user_id',USER.id));if(error)throw error;await loadDividas();render();toast('Dívida excluída.','ok');}catch(e){toast('Erro ao excluir: '+e.message,'err');}}
+async function deleteDivida(i){const id=DIVIDAS[i]&&DIVIDAS[i].id;if(!id)return;if(!confirm('Excluir dívida?'))return;try{const{error}=await withTimeout(sb.from('dividas').delete().eq('id',id).eq('user_id',USER.id));if(error)throw error;await loadDividas();render();toast('Dívida excluída.','ok');}catch(e){toast('Erro ao excluir: '+e.message,'err');}}
 
 async function loadComps(){if(!USER)return;const{data,error}=await withTimeout(sb.from('comprovantes').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;COMPS=data||[];await assinarComps();}
 // Pasta de comprovantes privada: cada arquivo abre por um link temporário, gerado só para quem está logada.
@@ -705,8 +711,8 @@ async function assinarComps(){
   }catch(e){console.error('Links dos comprovantes:',e);toast('Não foi possível abrir as imagens dos comprovantes agora.','err');}
 }
 async function linkTemporario(path){const{data,error}=await withTimeout(sb.storage.from('comprovantes').createSignedUrl(path,600));if(error)throw error;return data.signedUrl;}
-async function verComp(id,modo){
-  const c=COMPS.find(x=>x.id===id);const path=c&&compPath(c);
+async function verComp(i,modo){
+  const c=COMPS[i];const path=c&&compPath(c);
   if(!path){toast('Arquivo não encontrado.','err');return;}
   const w=modo==='img'?null:window.open('','_blank');
   try{const url=await linkTemporario(path);if(modo==='img')openLightbox(url);else if(w)w.location.href=url;else location.href=url;}
@@ -751,10 +757,11 @@ async function salvarComprovante(){
   }catch(e){toast('Erro ao salvar comprovante: '+e.message,'err');}
   btn.innerHTML='Salvar comprovante';btn.disabled=false;
 }
-async function deleteComp(id,path){
+async function deleteComp(i){
+  const c=COMPS[i];if(!c)return;const id=c.id;
   if(!confirm('Excluir comprovante?'))return;
   try{
-    const c=COMPS.find(x=>x.id===id);const p=(c&&compPath(c))||path;
+    const p=compPath(c);
     if(p){const{error:rmErr}=await withTimeout(sb.storage.from('comprovantes').remove([p]));if(rmErr)throw rmErr;}
     const{error}=await withTimeout(sb.from('comprovantes').delete().eq('id',id).eq('user_id',USER.id));
     if(error)throw error;
@@ -774,8 +781,8 @@ function openProcModal(p=null){
   Object.entries(f).forEach(([id,v])=>{const el=document.getElementById(id);if(el)el.value=v;});
   document.getElementById('mproc').style.display='flex';
 }
-function revelarSenha(el,id){
-  const p=PROCS.find(x=>x.id===id);if(!p||!p.senha_acesso)return;
+function revelarSenha(el,i){
+  const p=PROCS[i];if(!p||!p.senha_acesso)return;
   if(el.dataset.aberta){el.textContent='••••••••';delete el.dataset.aberta;return;}
   el.textContent=p.senha_acesso;el.dataset.aberta='1';
   setTimeout(()=>{if(el.dataset.aberta){el.textContent='••••••••';delete el.dataset.aberta;}},15000);
@@ -879,13 +886,13 @@ function rResumo(){
   const rec=soma(recReais(D.receitas))+soma(lvr),fix=soma(D.fixas),vari=soma(D.variaveis),parc=soma(D.parcelas),total=fix+vari+parc;
   // Caixa: saldo anterior + o que entrou - o que foi pago neste mês (inclusive conta atrasada paga agora)
   const pagos=pagosNoMes(mk(MA)),saldo=SALDO_ANT+rec-pagos;
-  const abertoMes=itensDesp(D).filter(x=>!x.pago),atras=atrasadas();
+  const abertoMes=itensDesp(D).filter(x=>!x.pago),atras=atrasadas();R_ATRAS=atras;
   const aPagar=soma(abertoMes)+soma(atras),depois=saldo-aPagar;
   const pctBruto=rec>0?Math.round(pagos/rec*100):0;
   const pctLabel=`${pctBruto}%`;
   const cm={};[...D.fixas,...D.variaveis].forEach(x=>{const c=x.cat||'Outros';cm[c]=(cm[c]||0)+(parseFloat(x.valor)||0);});D.parcelas.forEach(x=>{const cp=x.cat||'Parcelas';cm[cp]=(cm[cp]||0)+(parseFloat(x.valor)||0);});
   const sc=Object.entries(cm).sort((a,b)=>b[1]-a[1]),mx=sc[0]?sc[0][1]:1;
-  const venc=[...D.fixas,...D.variaveis,...D.parcelas].filter(x=>!x.pago&&vencDe(x)).sort((a,b)=>vencDe(a)-vencDe(b));
+  const venc=[...D.fixas,...D.variaveis,...D.parcelas].filter(x=>!x.pago&&vencDe(x)).sort((a,b)=>vencDe(a)-vencDe(b));R_VENC=venc;
   const pa=D.parcelas.filter(p=>{const c=parseInt((p.parcAtual||'').split('/')[0])||0,t=parseInt((p.parcAtual||'').split('/')[1])||p.parcTotal||0;return t>0&&(t-c)<=2&&(t-c)>=0;});
   const urg=PROCS.filter(p=>{const d=diffD(p.proxima_data);return d!==null&&d>=0&&d<=7;});
   const divMes=DIVIDAS.filter(divNoMes);
@@ -893,7 +900,7 @@ function rResumo(){
   const totalDividas=divMes.filter(d=>d.valor_original&&d.status!=='Pago').reduce((s,d)=>s+(d.valor_original||0),0);
 
   document.getElementById('pg-resumo').innerHTML=hdr('Resumo',ml(MA))+
-  (urg.length?`<div class="alert-r">⚖️ <strong>${urg.length} processo${urg.length>1?'s':''} com prazo urgente:</strong> ${urg.map(p=>`${(p.numero||'').substring(0,18)}… (${fd2(p.proxima_data)})`).join(' · ')}</div>`:'')+
+  (urg.length?`<div class="alert-r">⚖️ <strong>${urg.length} processo${urg.length>1?'s':''} com prazo urgente:</strong> ${urg.map(p=>`${esc((p.numero||'').substring(0,18))}… (${fd2(p.proxima_data)})`).join(' · ')}</div>`:'')+
   (divEmAtraso.length?`<div class="alert-a">⚠️ <strong>${divEmAtraso.length} dívida${divEmAtraso.length>1?'s':''} pendente${divEmAtraso.length>1?'s':''} de renegociação</strong> — total: ${fmt(totalDividas)}</div>`:'')+
   `<div class="mets">
     <div class="met"><div class="ml">Saldo anterior</div><div class="mv" style="color:${SALDO_ANT>=0?'var(--green)':'var(--red)'}">${fmt(SALDO_ANT)}</div><div class="ms">que veio do mês passado</div></div>
@@ -904,13 +911,13 @@ function rResumo(){
     <div class="met"><div class="ml">Dívidas pendentes</div><div class="mv" style="color:var(--red);font-size:20px">${totalDividas>0?fmt(totalDividas):'—'}</div><div class="ms">${divEmAtraso.length} para renegociar</div></div>
   </div>
   <div class="g2" style="margin-bottom:1rem">
-    <div class="card"><div class="ct">Por categoria</div>${sc.length===0?'<p style="font-size:13px;color:var(--muted)">Nenhum gasto ainda.</p>':sc.map(([c,v])=>`<div style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px"><span style="color:var(--muted)">${c}</span><span style="font-weight:500">${fmt(v)}</span></div><div class="prog"><div class="pf" style="width:${Math.round(v/mx*100)}%;background:${CC[c]||'#888'}"></div></div></div>`).join('')}</div>
+    <div class="card"><div class="ct">Por categoria</div>${sc.length===0?'<p style="font-size:13px;color:var(--muted)">Nenhum gasto ainda.</p>':sc.map(([c,v])=>`<div style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px"><span style="color:var(--muted)">${esc(c)}</span><span style="font-weight:500">${fmt(v)}</span></div><div class="prog"><div class="pf" style="width:${Math.round(v/mx*100)}%;background:${CC[c]||'#888'}"></div></div></div>`).join('')}</div>
     <div class="card"><div class="ct">Detalhe</div><table class="tbl"><tr><th>Tipo</th><th class="num">Valor</th><th class="num">%</th></tr><tr><td>Fixas</td><td class="num">${fmt(fix)}</td><td class="num">${total>0?Math.round(fix/total*100):0}%</td></tr><tr><td>Variáveis</td><td class="num">${fmt(vari)}</td><td class="num">${total>0?Math.round(vari/total*100):0}%</td></tr><tr><td>Parcelas</td><td class="num">${fmt(parc)}</td><td class="num">${total>0?Math.round(parc/total*100):0}%</td></tr><tr style="font-weight:500"><td>Total</td><td class="num">${fmt(total)}</td><td class="num">100%</td></tr></table></div>
   </div>
-  ${pa.length?`<div class="alert-a">Parcela${pa.length>1?'s':''} acabando: ${pa.map(p=>p.desc+' ('+p.parcAtual+')').join(', ')}</div>`:''}
-  ${atras.length?`<div class="card"><div class="ct">Atrasadas de meses anteriores <span class="badge br">${fmt(soma(atras))}</span></div><p style="font-size:12px;color:var(--muted);margin-bottom:10px">Continuam no mês delas. Ao marcar como paga, ela sai do saldo do mês em que você pagou.</p><div class="vlist">${atras.map(x=>`<div class="vchip urg"><div class="vd">de ${MN[+x._mes.slice(5,7)-1]}/${x._mes.slice(0,4)}${x.venc?' · venc. dia '+x.venc:''}</div><div class="vn">${esc(x.desc)}</div><div class="vv">${fmt(x.valor)}</div><button class="bk" onclick="pagarAtrasada('${x._mes}','${x._t}',${x._i})">Paguei</button></div>`).join('')}</div></div>`:''}
-  <div class="card"><div class="ct">Contas a pagar ${venc.length?`<span class="badge br">${fmt(soma(venc))}</span>`:''}</div>${venc.length===0?'<p style="font-size:13px;color:var(--muted)">Nada em aberto com vencimento.</p>':`<div class="vlist">${venc.map(x=>{const v=vencTxt(x);return`<div class="vchip${v.u?' urg':''}"><div class="vd">${v.t}</div><div class="vn">${esc(x.desc)}</div><div class="vv">${fmt(x.valor)}</div>${x.pix?`<button class="bk" onclick="copiarPix('${esc(x.pix)}')">Copiar Pix</button>`:x.linha?`<button class="bk" onclick="copiarLinha('${esc(x.linha)}')">Copiar código</button>`:''}</div>`;}).join('')}</div>`}</div>
-  ${(()=>{const man=D.areceber.filter(x=>x.desc||x.valor);if(!man.length&&!lva.length)return'';return`<div class="card"><div class="ct">A receber <span class="badge bb">${fmt(soma(man)+soma(lva))}</span></div><table class="tbl"><tr><th>Descrição</th><th>Tipo</th><th class="num">Valor</th></tr>${man.map(x=>`<tr><td>${esc(x.desc)||'—'}</td><td><span class="badge bgr">${x.tipo||'Outros'}</span></td><td class="num" style="color:var(--green)">${fmt(x.valor)}</td></tr>`).join('')}${lva.map(x=>`<tr><td>${esc(lvLabel(x))} <span style="color:var(--muted);font-size:12px">(${x.vencimento?fd2(x.vencimento):'sem data'})</span></td><td><span class="badge bgr">La Vie (sistema)</span></td><td class="num" style="color:var(--green)">${fmt(x.valor)}</td></tr>`).join('')}</table></div>`;})()}`;
+  ${pa.length?`<div class="alert-a">Parcela${pa.length>1?'s':''} acabando: ${pa.map(p=>esc(p.desc)+' ('+esc(p.parcAtual)+')').join(', ')}</div>`:''}
+  ${atras.length?`<div class="card"><div class="ct">Atrasadas de meses anteriores <span class="badge br">${fmt(soma(atras))}</span></div><p style="font-size:12px;color:var(--muted);margin-bottom:10px">Continuam no mês delas. Ao marcar como paga, ela sai do saldo do mês em que você pagou.</p><div class="vlist">${atras.map((x,i)=>`<div class="vchip urg"><div class="vd">de ${esc(MN[+x._mes.slice(5,7)-1])}/${esc(x._mes.slice(0,4))}${x.venc?' · venc. dia '+esc(x.venc):''}</div><div class="vn">${esc(x.desc)}</div><div class="vv">${fmt(x.valor)}</div><button class="bk" onclick="pagarAtrasada(${i})">Paguei</button></div>`).join('')}</div></div>`:''}
+  <div class="card"><div class="ct">Contas a pagar ${venc.length?`<span class="badge br">${fmt(soma(venc))}</span>`:''}</div>${venc.length===0?'<p style="font-size:13px;color:var(--muted)">Nada em aberto com vencimento.</p>':`<div class="vlist">${venc.map((x,i)=>{const v=vencTxt(x);return`<div class="vchip${v.u?' urg':''}"><div class="vd">${esc(v.t)}</div><div class="vn">${esc(x.desc)}</div><div class="vv">${fmt(x.valor)}</div>${x.pix?`<button class="bk" onclick="copiarCampo(R_VENC[${i}],'pix')">Copiar Pix</button>`:x.linha?`<button class="bk" onclick="copiarCampo(R_VENC[${i}],'linha')">Copiar código</button>`:''}</div>`;}).join('')}</div>`}</div>
+  ${(()=>{const man=D.areceber.filter(x=>x.desc||x.valor);if(!man.length&&!lva.length)return'';return`<div class="card"><div class="ct">A receber <span class="badge bb">${fmt(soma(man)+soma(lva))}</span></div><table class="tbl"><tr><th>Descrição</th><th>Tipo</th><th class="num">Valor</th></tr>${man.map(x=>`<tr><td>${esc(x.desc)||'—'}</td><td><span class="badge bgr">${esc(x.tipo||'Outros')}</span></td><td class="num" style="color:var(--green)">${fmt(x.valor)}</td></tr>`).join('')}${lva.map(x=>`<tr><td>${esc(lvLabel(x))} <span style="color:var(--muted);font-size:12px">(${x.vencimento?fd2(x.vencimento):'sem data'})</span></td><td><span class="badge bgr">La Vie (sistema)</span></td><td class="num" style="color:var(--green)">${fmt(x.valor)}</td></tr>`).join('')}</table></div>`;})()}`;
 }
 
 function rProcessos(){
@@ -925,15 +932,15 @@ function rProcessos(){
     <div class="met"><div class="ml">Encerrados</div><div class="mv">${enc.length}</div><div class="ms">${enc.filter(p=>p.status==='Encerrado — favorável').length} favoráveis</div></div>
     <div class="met"><div class="ml">Valor total</div><div class="mv" style="font-size:${totalVal>0?'18px':'26px'}">${totalVal>0?fmt(totalVal):'—'}</div><div class="ms">envolvido</div></div>
   </div>
-  ${urg.length?`<div class="alert-r" style="margin-bottom:1rem">⚠️ ${urg.map(p=>`<strong>${(p.numero||'').substring(0,20)}</strong> — ${fd2(p.proxima_data)}`).join(' · ')}</div>`:''}
+  ${urg.length?`<div class="alert-r" style="margin-bottom:1rem">⚠️ ${urg.map(p=>`<strong>${esc((p.numero||'').substring(0,20))}</strong> — ${fd2(p.proxima_data)}`).join(' · ')}</div>`:''}
   ${PROCS.length===0?`<div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><p>Nenhum processo cadastrado.</p><button class="btn btn-primary" style="margin-top:1rem" onclick="openProcModal()">+ Adicionar processo</button></div>`:
-  `<div class="proc-grid">${PROCS.map(p=>{
+  `<div class="proc-grid">${PROCS.map((p,i)=>{
     const d=diffD(p.proxima_data),cls=d!==null&&d>=0&&d<=7?'urgente':d!==null&&d>=0&&d<=30?'atencao':p.status?.startsWith('Encerrado')?'encerrado':'';
     const pb=d===null?'':d<0?`<span class="badge br">Prazo vencido</span>`:d===0?`<span class="badge br">Hoje</span>`:d<=7?`<span class="badge br">Em ${d}d</span>`:d<=30?`<span class="badge ba">Em ${d}d</span>`:`<span class="badge bgr">Em ${d}d</span>`;
     return`<div class="proc-card ${cls}">
-      <div class="proc-header"><div class="proc-num">${esc(p.numero)||'—'}</div><div class="proc-actions"><button class="btn-ghost" onclick="openProcModal(PROCS.find(x=>x.id==='${p.id}'))">${editIc}</button><button class="btn-ghost" onclick="deleteProc('${p.id}')">${trash}</button></div></div>
+      <div class="proc-header"><div class="proc-num">${esc(p.numero)||'—'}</div><div class="proc-actions"><button class="btn-ghost" onclick="openProcModal(PROCS[${i}])">${editIc}</button><button class="btn-ghost" onclick="deleteProc(${i})">${trash}</button></div></div>
       ${p.titulo?`<div class="proc-titulo">${esc(p.titulo)}</div>`:''}
-      <div class="proc-meta"><span class="badge ${SBM[p.status]||'bgr'}">${p.status||'—'}</span>${p.fase?`<span class="badge bp">${esc(p.fase)}</span>`:''}${pb}</div>
+      <div class="proc-meta"><span class="badge ${SBM[p.status]||'bgr'}">${esc(p.status||'—')}</span>${p.fase?`<span class="badge bp">${esc(p.fase)}</span>`:''}${pb}</div>
       <div class="proc-info">
         ${p.tipo?`<div class="pf-item"><span class="lbl">Tipo</span><span class="val">${esc(p.tipo)}</span></div>`:''}
         ${p.parte?`<div class="pf-item"><span class="lbl">Parte</span><span class="val">${esc(p.parte)}</span></div>`:''}
@@ -941,9 +948,9 @@ function rProcessos(){
         ${p.valor?`<div class="pf-item"><span class="lbl">Valor</span><span class="val">${fmt(p.valor)}</span></div>`:''}
         ${p.ultima_notif_data?`<div class="pf-item"><span class="lbl">Última notif.</span><span class="val">${fd2(p.ultima_notif_data)}</span></div>`:''}
         ${p.proxima_data?`<div class="pf-item"><span class="lbl">Próximo prazo</span><span class="val">${fd2(p.proxima_data)}</span></div>`:''}
-        ${p.portal?`<div class="pf-item" style="grid-column:1/-1"><span class="lbl">Portal</span><span class="val"><a href="${esc(p.portal)}" target="_blank" style="color:var(--accent)">${esc(p.portal)}</a></span></div>`:''}
+        ${p.portal?`<div class="pf-item" style="grid-column:1/-1"><span class="lbl">Portal</span><span class="val">${urlSegura(p.portal)?`<a href="${esc(urlSegura(p.portal))}" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">${esc(p.portal)}</a>`:esc(p.portal)}</span></div>`:''}
         ${p.login_acesso?`<div class="pf-item"><span class="lbl">Login</span><span class="val">${esc(p.login_acesso)}</span></div>`:''}
-        ${p.senha_acesso?`<div class="pf-item"><span class="lbl">Senha</span><span class="val"><span style="cursor:pointer;font-family:'DM Mono',monospace" onclick="revelarSenha(this,'${p.id}')" title="Clique para revelar por 15 segundos">••••••••</span></span></div>`:''}
+        ${p.senha_acesso?`<div class="pf-item"><span class="lbl">Senha</span><span class="val"><span style="cursor:pointer;font-family:'DM Mono',monospace" onclick="revelarSenha(this,${i})" title="Clique para revelar por 15 segundos">••••••••</span></span></div>`:''}
       </div>
       ${p.ultima_movimentacao?`<div class="proc-notif"><div class="notif-lbl">Última movimentação</div><div class="notif-txt">${esc(p.ultima_movimentacao)}</div></div>`:''}
       ${p.observacoes?`<div class="proc-obs">${esc(p.observacoes)}</div>`:''}
@@ -965,10 +972,10 @@ function rDividas(){
     const cls=d.status==='Pago'?'acordo':d.status==='Em atraso'?'critica':d.status==='Negociando'?'negociando':d.status==='Acordo fechado'?'acordo':'';
     return`<div class="div-card ${cls}"${d.status==='Pago'?' style="opacity:.65"':''}>
       <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:.5rem">
-        <div><div style="font-size:15px;font-weight:500">${esc(d.credor)}</div><div style="font-size:12px;color:var(--muted)">${d.tipo||'—'}</div></div>
-        <div style="display:flex;gap:4px;flex-shrink:0"><button class="btn-ghost" onclick="openDivModal(DIVIDAS.find(x=>x.id==='${d.id}'))">${editIc}</button><button class="btn-ghost" onclick="deleteDivida('${d.id}')">${trash}</button></div>
+        <div><div style="font-size:15px;font-weight:500">${esc(d.credor)}</div><div style="font-size:12px;color:var(--muted)">${esc(d.tipo||'—')}</div></div>
+        <div style="display:flex;gap:4px;flex-shrink:0"><button class="btn-ghost" onclick="openDivModal(DIVIDAS[${DIVIDAS.indexOf(d)}])">${editIc}</button><button class="btn-ghost" onclick="deleteDivida(${DIVIDAS.indexOf(d)})">${trash}</button></div>
       </div>
-      <div style="margin-bottom:.75rem"><span class="badge ${SDM[d.status]||'bgr'}">${d.status==='Pago'?'✓ Pago':d.status}</span></div>
+      <div style="margin-bottom:.75rem"><span class="badge ${SDM[d.status]||'bgr'}">${d.status==='Pago'?'✓ Pago':esc(d.status)}</span></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px">
         ${d.valor_original?`<div><span style="color:var(--muted);display:block">Valor original</span><span style="font-weight:500;color:${d.status==='Pago'?'var(--muted)':'var(--red)'}">${fmt(d.valor_original)}</span></div>`:''}
         ${d.valor_renegociacao?`<div><span style="color:var(--muted);display:block">Meta renegociação</span><span style="font-weight:500;color:var(--amber)">${fmt(d.valor_renegociacao)}</span></div>`:''}
@@ -1012,16 +1019,16 @@ function rComprovantes(){
     <div class="met"><div class="ml">Valor total</div><div class="mv" style="font-size:20px">${fmt(COMPS.filter(c=>c.valor).reduce((s,c)=>s+(c.valor||0),0))}</div><div class="ms">documentado</div></div>
   </div>
   ${COMPS.length===0?`<div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><p>Nenhum comprovante salvo ainda.</p><button class="btn btn-primary" style="margin-top:1rem" onclick="openCompModal()">+ Adicionar comprovante</button></div>`:
-  `<div class="comp-grid">${COMPS.map(c=>{
+  `<div class="comp-grid">${COMPS.map((c,i)=>{
     const isImg=c.arquivo_tipo?.startsWith('image/');
     return`<div class="comp-card">
-      ${isImg?`<img class="comp-thumb" src="${esc(c._url||'')}" alt="" onclick="verComp('${c.id}','img')" loading="lazy">`:
-      `<div class="comp-thumb-pdf" onclick="verComp('${c.id}')"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--red-t)"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`}
+      ${isImg?`<img class="comp-thumb" src="${esc(c._url||'')}" alt="" onclick="verComp(${i},'img')" loading="lazy">`:
+      `<div class="comp-thumb-pdf" onclick="verComp(${i})"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="color:var(--red-t)"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div>`}
       <div class="comp-nome">${esc(c.nome)}</div>
-      <div class="comp-meta">${c.data_pagamento?fd2(c.data_pagamento):'—'} · ${c.categoria||'Outros'}${c.valor?` · ${fmt(c.valor)}`:''}</div>
+      <div class="comp-meta">${c.data_pagamento?fd2(c.data_pagamento):'—'} · ${esc(c.categoria||'Outros')}${c.valor?` · ${fmt(c.valor)}`:''}</div>
       <div class="comp-actions">
-        <button class="btn btn-sm" onclick="verComp('${c.id}')">Ver</button>
-        <button class="btn-ghost" onclick="deleteComp('${c.id}','${esc(c.arquivo_path||'')}')">${trash}</button>
+        <button class="btn btn-sm" onclick="verComp(${i})">Ver</button>
+        <button class="btn-ghost" onclick="deleteComp(${i})">${trash}</button>
       </div>
     </div>`;
   }).join('')}</div>`}`;
@@ -1062,7 +1069,7 @@ function rFixas(){
   `<div class="card"><div class="ct">Parcelas <span class="badge bgr">${fmt(soma(D.parcelas))}</span></div><div class="fhead fh-parc"><span></span><span>Descrição</span><span>Valor/mês</span><span class="hpn">Parcela</span><span class="hpt">Total</span><span></span></div><div id="lp"></div><button class="btn" onclick="addP()" style="margin-top:10px">+ Adicionar</button></div>`;
   rlF();rlP();
 }
-function rlF(){const el=document.getElementById('lf');if(!el)return;el.innerHTML=D.fixas.map((x,i)=>`<div class="frow-fix${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('fixas',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Aluguel" oninput="D.fixas[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.fixas[${i}].valor=parseFloat(this.value)||0"><select class="hcat" onchange="D.fixas[${i}].cat=this.value">${catSel(x.cat||'Moradia')}</select><input type="number" class="hvenc" value="${x.venc||''}" placeholder="Dia" min="1" max="31" oninput="D.fixas[${i}].venc=parseInt(this.value)||null"><button class="btn-ghost" onclick="del('fixas',${i})">${trash}</button></div>${bolLinha('fixas',i)}`).join('');}
+function rlF(){const el=document.getElementById('lf');if(!el)return;el.innerHTML=D.fixas.map((x,i)=>`<div class="frow-fix${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('fixas',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Aluguel" oninput="D.fixas[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.fixas[${i}].valor=parseFloat(this.value)||0"><select class="hcat" onchange="D.fixas[${i}].cat=this.value">${catSel(x.cat||'Moradia')}</select><input type="number" class="hvenc" value="${esc(x.venc||'')}" placeholder="Dia" min="1" max="31" oninput="D.fixas[${i}].venc=parseInt(this.value)||null"><button class="btn-ghost" onclick="del('fixas',${i})">${trash}</button></div>${bolLinha('fixas',i)}`).join('');}
 function addF(){D.fixas.push({desc:'',valor:0,cat:'Moradia',venc:null});rlF();}
 function rVariaveis(){
   const pago=D.variaveis.filter(x=>x.pago).reduce((s,x)=>s+(parseFloat(x.valor)||0),0);
@@ -1070,9 +1077,9 @@ function rVariaveis(){
   document.getElementById('pg-variaveis').innerHTML=hdr('Variáveis','Gastos que mudam todo mês')+
   `<div class="sbar2"><div class="sitem pg"><div style="font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:500">✓ Pago</div><div style="font-family:'DM Serif Display',serif;font-size:22px;color:var(--green)">${fmt(pago)}</div><div style="font-size:12px;color:var(--muted);margin-top:3px">${D.variaveis.filter(x=>x.pago).length} lançamentos</div></div><div class="sitem ab"><div style="font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:500">⏳ Em aberto</div><div style="font-family:'DM Serif Display',serif;font-size:22px;color:var(--amber)">${fmt(aberto)}</div><div style="font-size:12px;color:var(--muted);margin-top:3px">${D.variaveis.filter(x=>!x.pago).length} lançamentos</div></div></div>`+
   `<div class="card"><div class="ct">Variáveis <span class="badge bgr">${fmt(soma(D.variaveis))}</span></div><div class="fhead fh-fix"><span></span><span>Descrição</span><span>Valor (R$)</span><span class="hcat">Categoria</span><span class="hvenc">Venc.</span><span></span></div><div id="lv"></div><button class="btn" onclick="addV()" style="margin-top:10px">+ Adicionar</button></div>`;rlV();}
-function rlV(){const el=document.getElementById('lv');if(!el)return;el.innerHTML=D.variaveis.map((x,i)=>`<div class="frow-fix${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('variaveis',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Supermercado" oninput="D.variaveis[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.variaveis[${i}].valor=parseFloat(this.value)||0"><select class="hcat" onchange="D.variaveis[${i}].cat=this.value">${catSel(x.cat||'Alimentação')}</select><input type="number" class="hvenc" value="${x.venc||''}" placeholder="Dia" min="1" max="31" oninput="D.variaveis[${i}].venc=parseInt(this.value)||null"><button class="btn-ghost" onclick="del('variaveis',${i})">${trash}</button></div>${bolLinha('variaveis',i)}`).join('');}
+function rlV(){const el=document.getElementById('lv');if(!el)return;el.innerHTML=D.variaveis.map((x,i)=>`<div class="frow-fix${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('variaveis',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Supermercado" oninput="D.variaveis[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.variaveis[${i}].valor=parseFloat(this.value)||0"><select class="hcat" onchange="D.variaveis[${i}].cat=this.value">${catSel(x.cat||'Alimentação')}</select><input type="number" class="hvenc" value="${esc(x.venc||'')}" placeholder="Dia" min="1" max="31" oninput="D.variaveis[${i}].venc=parseInt(this.value)||null"><button class="btn-ghost" onclick="del('variaveis',${i})">${trash}</button></div>${bolLinha('variaveis',i)}`).join('');}
 function addV(){D.variaveis.push({desc:'',valor:0,cat:'Alimentação',venc:null});rlV();}
-function rlP(){const el=document.getElementById('lp');if(!el)return;el.innerHTML=D.parcelas.map((x,i)=>`<div class="frow-parc${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('parcelas',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Cartão Santander" oninput="D.parcelas[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.parcelas[${i}].valor=parseFloat(this.value)||0"><input type="text" class="hpn" value="${x.parcAtual||''}" placeholder="3/12" oninput="D.parcelas[${i}].parcAtual=this.value"><input type="number" class="hpt" value="${x.parcTotal||''}" placeholder="12" oninput="D.parcelas[${i}].parcTotal=parseInt(this.value)||0"><button class="btn-ghost" onclick="del('parcelas',${i})">${trash}</button></div>${bolLinha('parcelas',i)}`).join('');}
+function rlP(){const el=document.getElementById('lp');if(!el)return;el.innerHTML=D.parcelas.map((x,i)=>`<div class="frow-parc${x.pago?' pago-row':''}" style="margin-bottom:4px"><button class="tgl${x.pago?' ok':''}" onclick="marcarPago('parcelas',${i})" title="${x.pago?'Marcar como não pago':'Marcar como pago'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" width="14" height="14"><polyline points="20 6 9 17 4 12"/></svg></button><input type="text" value="${esc(x.desc)}" placeholder="Ex: Cartão Santander" oninput="D.parcelas[${i}].desc=this.value"><input type="number" value="${fd(x.valor)}" placeholder="0,00" oninput="D.parcelas[${i}].valor=parseFloat(this.value)||0"><input type="text" class="hpn" value="${esc(x.parcAtual||'')}" placeholder="3/12" oninput="D.parcelas[${i}].parcAtual=this.value"><input type="number" class="hpt" value="${esc(x.parcTotal||'')}" placeholder="12" oninput="D.parcelas[${i}].parcTotal=parseInt(this.value)||0"><button class="btn-ghost" onclick="del('parcelas',${i})">${trash}</button></div>${bolLinha('parcelas',i)}`).join('');}
 function addP(){D.parcelas.push({desc:'',valor:0,parcAtual:'',parcTotal:0});rlP();}
 function del(t,i){D[t].splice(i,1);render();}
 
