@@ -2,6 +2,10 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
+<!-- Política de conteúdo: script só do próprio site e do jsDelivr (versão fixa com SRI), conexão só com o Supabase do app.
+     'unsafe-inline' fica enquanto houver onclick no HTML. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://xroymdalwrdzxnvyodbr.supabase.co; connect-src 'self' https://xroymdalwrdzxnvyodbr.supabase.co wss://xroymdalwrdzxnvyodbr.supabase.co; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>finn. — Finanças & Processos</title>
 
@@ -16,7 +20,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
 
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:opsz,wght@9..40,300;9..40,400;9..40,500&family=DM+Mono&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.min.js" integrity="sha384-xPlYsSCG/gQjLwknZeAPdZpraBh7KIZ+GVbdBo3yzz8sCINvO7Kj215CUGYANena" crossorigin="anonymous"></script>
 <style>
 :root{
   --bg:#F5F3EE;--surface:#FFF;--surface2:#EDEBE6;
@@ -375,6 +379,10 @@ textarea{resize:vertical;min-height:70px;}
 </button>
 
 <script>
+// O app não abre dentro de moldura de outro site.
+if(window.top!==window.self){document.documentElement.style.display='none';throw new Error('fin. não abre dentro de outra página');}
+// Se a biblioteca do Supabase não carregou (sem rede ou arquivo alterado no CDN), avisa em vez de ficar na tela de carregamento.
+if(!window.supabase){const l=document.getElementById('loading');if(l)l.innerHTML='<div style="text-align:center;padding:2rem;font-size:14px;max-width:320px">Não foi possível carregar o app. Verifique a conexão e abra de novo.</div>';throw new Error('supabase-js não carregou');}
 const SUPABASE_URL='https://xroymdalwrdzxnvyodbr.supabase.co';
 const SUPABASE_KEY='sb_publishable_AC5n93i_23xIAcc0_P2y4w_y0XZm05t';
 const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
