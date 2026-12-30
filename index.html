@@ -767,7 +767,7 @@ async function deleteDivida(i){const id=DIVIDAS[i]&&DIVIDAS[i].id;if(!id)return;
 async function loadComps(){if(!USER)return;const{data,error}=await withTimeout(sb.from('comprovantes').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;COMPS=data||[];await assinarComps();}
 // Pasta de comprovantes privada: cada arquivo abre por um link temporário, gerado só para quem está logada.
 const LINK_VALIDADE=3600;let COMPS_ASSINADO=0;
-function pathDoArquivo(u){const m=String(u||'').match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/comprovantes\/([^?#]+)/);return m?decodeURIComponent(m[1]):null;}
+function pathDoArquivo(u){const m=String(u||'').match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/comprovantes\/([^?#]+)/);if(!m)return null;try{return decodeURIComponent(m[1]);}catch(e){return m[1];}}
 function compPath(c){return c.arquivo_path||pathDoArquivo(c.arquivo_url);}
 async function assinarComps(){
   const paths=[...new Set(COMPS.map(compPath).filter(Boolean))];
@@ -779,27 +779,39 @@ async function assinarComps(){
     const mapa={};(data||[]).forEach(d=>{if(d.signedUrl&&!d.error)mapa[d.path]=d.signedUrl;});
     COMPS.forEach(c=>{c._url=mapa[compPath(c)]||'';});
     COMPS_ASSINADO=Date.now();
-  }catch(e){console.error('Links dos comprovantes:',e);toast('Não foi possível abrir as imagens dos comprovantes agora.','err');}
+  }catch(e){console.error('Links dos comprovantes:',e);COMPS_ASSINADO=Date.now()-(LINK_VALIDADE-660)*1000;toast('Não foi possível abrir as imagens dos comprovantes agora. Tentamos de novo em 1 minuto.','err');} // nova tentativa ao redesenhar depois de 1 min
 }
 async function linkTemporario(path){const{data,error}=await withTimeout(sb.storage.from('comprovantes').createSignedUrl(path,600));if(error)throw error;return data.signedUrl;}
 async function verComp(i,modo){
   const c=COMPS[i];const path=c&&compPath(c);
   if(!path){toast('Arquivo não encontrado.','err');return;}
-  const w=modo==='img'?null:window.open('','_blank');
+  const w=modo==='img'?null:window.open('','_blank');if(w)w.opener=null;
   try{const url=await linkTemporario(path);if(modo==='img')openLightbox(url);else if(w)w.location.href=url;else location.href=url;}
   catch(e){if(w)w.close();toast('Erro ao abrir o arquivo: '+e.message,'err');}
 }
 // Links antigos que apontam para a pasta de comprovantes (ex.: boleto) também abrem por link temporário.
 async function abrirArquivo(ev,u){
   const path=pathDoArquivo(u);if(!path)return true;
-  ev.preventDefault();const w=window.open('','_blank');
+  ev.preventDefault();const w=window.open('','_blank');if(w)w.opener=null;
   try{const url=await linkTemporario(path);if(w)w.location.href=url;else location.href=url;}
   catch(e){if(w)w.close();toast('Erro ao abrir o arquivo: '+e.message,'err');}
   return false;
 }
 
+// Comprovante: só imagem (JPG, PNG, WEBP, HEIC) ou PDF, até 10 MB. O tipo vem do
+// arquivo e, se o navegador não informar (HEIC às vezes), da extensão.
+const TIPOS_COMP={'image/jpeg':'jpg','image/jpg':'jpg','image/png':'png','image/webp':'webp','image/heic':'heic','image/heif':'heif','application/pdf':'pdf'};
+const EXT_TIPO={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',heic:'image/heic',heif:'image/heif',pdf:'application/pdf'};
+const MAX_COMP=10*1024*1024;
+function tipoDoArquivo(f){const t=String(f.type||'').toLowerCase();if(TIPOS_COMP[t])return t==='image/jpg'?'image/jpeg':t;const e=String(f.name||'').split('.').pop().toLowerCase();return(!t||t==='application/octet-stream')&&EXT_TIPO[e]?EXT_TIPO[e]:null;}
+function arquivoAceito(f){
+  if(!tipoDoArquivo(f)){toast('Envie uma imagem (JPG, PNG, WEBP ou HEIC) ou um PDF.','err');return false;}
+  if(f.size>MAX_COMP){toast('Arquivo maior que 10 MB. Envie um arquivo menor.','err');return false;}
+  return true;
+}
 function handleFile(file){
   if(!file)return;
+  if(!arquivoAceito(file)){const fi=document.getElementById('finput');if(fi)fi.value='';return;}
   pendingFile=file;
   const pw=document.getElementById('preview-wrap'),pi=document.getElementById('preview-img'),pn=document.getElementById('preview-name');
   pn.textContent=file.name;
@@ -814,16 +826,17 @@ async function salvarComprovante(){
   const nome=document.getElementById('cnome').value.trim();
   if(!nome){alert('Descrição obrigatória.');return;}
   if(!pendingFile){alert('Selecione um arquivo.');return;}
+  if(!arquivoAceito(pendingFile))return;
+  const tipo=tipoDoArquivo(pendingFile);
   const btn=document.getElementById('comp-save-btn');
   btn.innerHTML='<span class="spin"></span> Enviando...';btn.disabled=true;
   try{
-    const ext=pendingFile.name.split('.').pop();
-    const path=`${USER.id}/${Date.now()}.${ext}`;
-    const{error:upErr}=await withTimeout(sb.storage.from('comprovantes').upload(path,pendingFile),30000);
+    const path=`${USER.id}/${Date.now()}.${TIPOS_COMP[tipo]}`;
+    const{error:upErr}=await withTimeout(sb.storage.from('comprovantes').upload(path,pendingFile,{contentType:tipo,upsert:false}),30000);
     if(upErr)throw upErr;
-        const comp={user_id:USER.id,nome,categoria:document.getElementById('ccat').value,valor:parseFloat(document.getElementById('cval').value)||null,data_pagamento:document.getElementById('cdata').value||null,arquivo_path:path,arquivo_url:null,arquivo_tipo:pendingFile.type};
+    const comp={user_id:USER.id,nome,categoria:document.getElementById('ccat').value,valor:parseFloat(document.getElementById('cval').value)||null,data_pagamento:document.getElementById('cdata').value||null,arquivo_path:path,arquivo_url:null,arquivo_tipo:tipo};
     const{error}=await withTimeout(sb.from('comprovantes').insert(comp));
-    if(error)throw error;
+    if(error){try{await sb.storage.from('comprovantes').remove([path]);}catch(e2){} throw error;} // não deixa arquivo sem registro
     pendingFile=null;closeModal('mcomp');await loadComps();render();toast('Comprovante salvo.','ok');
   }catch(e){toast('Erro ao salvar comprovante: '+e.message,'err');}
   btn.innerHTML='Salvar comprovante';btn.disabled=false;
@@ -833,9 +846,10 @@ async function deleteComp(i){
   if(!confirm('Excluir comprovante?'))return;
   try{
     const p=compPath(c);
-    if(p){const{error:rmErr}=await withTimeout(sb.storage.from('comprovantes').remove([p]));if(rmErr)throw rmErr;}
+    // Primeiro a linha, depois o arquivo: se a exclusão da linha falhar, nada fica apontando para arquivo apagado.
     const{error}=await withTimeout(sb.from('comprovantes').delete().eq('id',id).eq('user_id',USER.id));
     if(error)throw error;
+    if(p){try{const{error:rmErr}=await withTimeout(sb.storage.from('comprovantes').remove([p]));if(rmErr)console.warn('Arquivo do comprovante não foi apagado:',rmErr);}catch(e2){console.warn('Arquivo do comprovante não foi apagado:',e2);}}
     await loadComps();render();toast('Comprovante excluído.','ok');
   }catch(e){toast('Erro ao excluir: '+e.message,'err');}
 }
