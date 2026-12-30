@@ -302,7 +302,7 @@ textarea{resize:vertical;min-height:70px;}
   </div>
 </div>
 
-<div class="modal-ov" id="mproc" style="display:none" onclick="if(event.target===this)closeModal('mproc')">
+<div class="modal-ov" id="mproc" style="display:none">
   <div class="modal">
     <button class="modal-close" onclick="closeModal('mproc')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     <h2 id="mtitle">Novo processo</h2>
@@ -327,7 +327,7 @@ textarea{resize:vertical;min-height:70px;}
   </div>
 </div>
 
-<div class="modal-ov" id="mdiv" style="display:none" onclick="if(event.target===this)closeModal('mdiv')">
+<div class="modal-ov" id="mdiv" style="display:none">
   <div class="modal">
     <button class="modal-close" onclick="closeModal('mdiv')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     <h2 id="dtitle">Nova dívida</h2>
@@ -347,7 +347,7 @@ textarea{resize:vertical;min-height:70px;}
   </div>
 </div>
 
-<div class="modal-ov" id="mcomp" style="display:none" onclick="if(event.target===this)closeModal('mcomp')">
+<div class="modal-ov" id="mcomp" style="display:none">
   <div class="modal">
     <button class="modal-close" onclick="closeModal('mcomp')"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     <h2>Novo comprovante</h2>
@@ -930,13 +930,11 @@ function navTo(p){CP=p;document.querySelectorAll('.ni[data-p]').forEach(el=>el.c
 function openDrawer(){document.getElementById('drawer').classList.add('open');}
 function closeDrawer(){document.getElementById('drawer').classList.remove('open');}
 
-// No modo "instalado" do iPhone, o app não recarrega ao voltar de segundo plano —
-// ele só retoma de onde parou. Isso faz o menu (ou um modal) continuar aberto
-// de uma sessão pra outra. Aqui a gente força fechar tudo sempre que o app
-// volta a ficar visível, pra sempre abrir "limpo".
+// Ao voltar para o app (de outra aba, do portal do tribunal, da câmera), fecha só
+// o menu lateral. Os formulários continuam abertos com o que foi digitado, e
+// tocar fora deles não os fecha mais (só Cancelar ou o X).
 function fecharTudoQueEstaAberto(){
   closeDrawer();
-  document.querySelectorAll('.modal-ov').forEach(m => { m.style.display = 'none'; });
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') fecharTudoQueEstaAberto();
