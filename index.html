@@ -498,7 +498,7 @@ async function pagarAtrasada(n){
 // Ficam fora do "Salvar mês" de propósito, pra nunca serem apagados sem querer.
 let LV=[],LV_OK=false;
 const LV_INICIO='2026-10';
-async function loadLV(){if(!USER)return;try{const{data,error}=await withTimeout(sb.from('lavie_recebimentos').select('*').eq('user_id',USER.id));if(error)throw error;LV=data||[];LV_OK=true;}catch(e){console.warn('Recebimentos La Vie indisponíveis:',e);LV=[];}}
+async function loadLV(){if(!USER)return;try{const{data,error}=await withTimeout(sb.from('lavie_recebimentos').select('*').eq('user_id',USER.id));if(error)throw error;LV=data||[];LV_OK=true;}catch(e){console.warn('Recebimentos La Vie indisponíveis:',e);LV=[];toast('Os recebimentos da La Vie não carregaram; o saldo pode estar sem eles.','err');}}
 function lvMesHoje(){return mk({y:hoje.getFullYear(),m:hoje.getMonth()});}
 function lvRec(mes){mes=mes||mk(MA);if(mes<LV_INICIO)return[];return LV.filter(x=>x.status==='pago'&&x.pago_em&&x.pago_em.slice(0,7)===mes).sort((a,b)=>a.pago_em<b.pago_em?-1:1);}
 function lvAR(mes){mes=mes||mk(MA);const at=lvMesHoje();if(mes<LV_INICIO||mes<at)return[];return LV.filter(x=>{if(x.status!=='pendente'||!(parseFloat(x.valor)>0))return false;let m=x.vencimento?x.vencimento.slice(0,7):at;if(m<at)m=at;return m===mes;}).sort((a,b)=>(a.vencimento||'9')<(b.vencimento||'9')?-1:1);}
@@ -533,7 +533,7 @@ async function logout(){
   }
   limparEstado();
   try{await withTimeout(sb.auth.signOut(),3000);}catch(e){}
-  try{await sb.auth.signOut({scope:'local'});}catch(e){}
+  try{await withTimeout(sb.auth.signOut({scope:'local'}),2000);}catch(e){}
   try{Object.keys(localStorage).filter(k=>k.startsWith('sb-')).forEach(k=>localStorage.removeItem(k));}catch(e){}
   location.reload();
 }
@@ -666,7 +666,7 @@ async function gravarMes(){
   saving=true;
   const alvo=D,mes=D_MES,uid=D_UID,seq=EDIT_SEQ;
   try{
-    if(!(await sessaoConfere(uid)))return false;
+    if(!(await sessaoConfere(uid))){avisoFixo('Não salvo: a sessão expirou ou está sem conexão. O que você digitou continua na tela; se o aviso não sumir, saia e entre de novo.',()=>gravarMes(),'Salvar agora');return false;}
     const{data:atual,error:e1}=await withTimeout(sb.from('meses').select('dados').eq('user_id',uid).eq('mes',mes).maybeSingle());
     if(e1)throw e1;
     if(D!==alvo)return false;
@@ -711,7 +711,8 @@ setInterval(()=>{if(dirty&&!saving&&D_OK)gravarMes();},8000);
 async function mudaMes(d){
   if(MUDANDO)return;MUDANDO=true;
   try{
-    if(dirty&&!(await gravarMes())&&dirty){avisoFixo('Não salvo. Sem conexão? O mês não foi trocado para não perder o que você digitou.',()=>mudaMes(d),'Tentar de novo');return;}
+    // Se havia algo a salvar e não gravou (sem rede ou mês mudado em outro lugar), não troca de mês.
+    if(dirty&&!(await gravarMes())){if(dirty)avisoFixo('Não salvo. Sem conexão? O mês não foi trocado para não perder o que você digitou.',()=>mudaMes(d),'Tentar de novo');return;}
     MA=d>0?nxt(MA):prv(MA);document.getElementById('mm').textContent=ml(MA);D_OK=false;render();
     try{await loadLV();await loadData();esconderAviso();}
     catch(e){avisoFixo('O mês não carregou ('+e.message+'). A edição fica travada até carregar.',tentarCarregar);}
