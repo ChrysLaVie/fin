@@ -723,11 +723,15 @@ async function mudaMes(d){
 async function loadProcs(){if(!USER)return;const{data,error}=await withTimeout(sb.from('processos').select('*').eq('user_id',USER.id).order('created_at',{ascending:false}));if(error)throw error;PROCS=data||[];}
 async function salvarProcesso(){
   const numero=document.getElementById('pn').value.trim();if(!numero){alert('Número obrigatório.');return;}
+  // Senha nova do portal: cifrada com a senha do cofre antes de sair do navegador.
+  const senhaNova=document.getElementById('pse').value;let senhaCifrada=null;
+  if(senhaNova){const key=await obterChave();if(!key)return;try{senhaCifrada=await cifrarConferido(senhaNova,key,COFRE_SALT);}catch(e){toast('Não foi possível cifrar a senha: '+e.message,'err');return;}}
   const btn=document.getElementById('proc-save-btn');const orig=btn.textContent;btn.innerHTML='<span class="spin"></span> Salvando...';btn.disabled=true;
-  const proc={user_id:USER.id,numero,titulo:document.getElementById('pti').value.trim(),tipo:document.getElementById('pt').value.trim(),parte:document.getElementById('ppa').value.trim(),advogado:document.getElementById('padv').value.trim(),status:document.getElementById('pst').value,fase:document.getElementById('pfa').value,portal:document.getElementById('ppo').value.trim(),login_acesso:document.getElementById('plo').value.trim(),senha_acesso:document.getElementById('pse').value,ultima_notif_data:document.getElementById('pun').value||null,proxima_data:document.getElementById('ppr').value||null,valor:parseFloat(document.getElementById('pva').value)||null,ultima_movimentacao:document.getElementById('pmo').value.trim(),observacoes:document.getElementById('pob').value.trim()};
+  const proc={user_id:USER.id,numero,titulo:document.getElementById('pti').value.trim(),tipo:document.getElementById('pt').value.trim(),parte:document.getElementById('ppa').value.trim(),advogado:document.getElementById('padv').value.trim(),status:document.getElementById('pst').value,fase:document.getElementById('pfa').value,portal:document.getElementById('ppo').value.trim(),login_acesso:document.getElementById('plo').value.trim(),ultima_notif_data:document.getElementById('pun').value||null,proxima_data:document.getElementById('ppr').value||null,valor:parseFloat(document.getElementById('pva').value)||null,ultima_movimentacao:document.getElementById('pmo').value.trim(),observacoes:document.getElementById('pob').value.trim()};
   try{
     let error;
-    if(editProcId){({error}=await withTimeout(sb.from('processos').update(proc).eq('id',editProcId).eq('user_id',USER.id)));}
+    if(senhaCifrada)proc.senha_acesso=senhaCifrada;else if(!editProcId)proc.senha_acesso='';
+    if(editProcId){let data;({data,error}=await withTimeout(sb.from('processos').update(proc).eq('id',editProcId).eq('user_id',USER.id).select('id')));if(!error&&(!data||!data.length))error=new Error('o banco não confirmou a gravação');}
     else{({error}=await withTimeout(sb.from('processos').insert(proc)));}
     if(error)throw error;
     closeModal('mproc');await loadProcs();render();toast('Processo salvo.','ok');
@@ -859,17 +863,107 @@ function openLightbox(url){
   document.body.appendChild(lb);
 }
 
+// ===== Cofre das senhas de portal =====
+// A senha do portal é cifrada aqui no navegador (PBKDF2-SHA256 com 600.000 iterações
+// e AES-GCM de 256 bits) e gravada na mesma coluna senha_acesso, no formato
+// cofre1.<salt>.<iv>.<cifra> (base64). Um único salt por usuária, reaproveitado dos
+// registros já cifrados. A senha do cofre nunca vai ao banco; a chave (não
+// exportável) fica só na memória, por 10 minutos. Senha do cofre esquecida não tem
+// recuperação: é preciso cadastrar as senhas de novo.
+const COFRE_PREF='cofre1.',COFRE_ITER=600000,COFRE_MIN=10;
+let COFRE_KEY=null,COFRE_SALT=null,COFRE_TIMER=null;
+const ehCifrada=s=>typeof s==='string'&&s.startsWith(COFRE_PREF);
+const b64=u=>{u=new Uint8Array(u);let s='';for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s);};
+const deB64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+function trancarCofre(){COFRE_KEY=null;COFRE_SALT=null;if(COFRE_TIMER){clearTimeout(COFRE_TIMER);COFRE_TIMER=null;}}
+function partesCofre(s){const p=String(s).slice(COFRE_PREF.length).split('.');if(p.length!==3||!p[0])throw new Error('registro do cofre inválido');return{salt:p[0],iv:deB64(p[1]),ct:deB64(p[2])};}
+async function derivarChave(senha,saltB64){
+  const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(senha),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:deB64(saltB64),iterations:COFRE_ITER},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function cifrar(txt,key,saltB64){const iv=crypto.getRandomValues(new Uint8Array(12));const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(txt));return COFRE_PREF+saltB64+'.'+b64(iv)+'.'+b64(ct);}
+async function decifrar(s,key){const p=partesCofre(s);const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:p.iv},key,p.ct);return new TextDecoder().decode(pt);}
+// Cifra e confere decifrando; se não bater, não devolve nada.
+async function cifrarConferido(txt,key,saltB64){const c=await cifrar(txt,key,saltB64);if(await decifrar(c,key)!==txt)throw new Error('a conferência da cifra falhou');return c;}
+// Uma senha já cifrada (lida agora no banco), para reaproveitar o salt e validar a senha do cofre.
+async function amostraCifrada(){
+  try{const{data,error}=await withTimeout(sb.from('processos').select('senha_acesso').eq('user_id',USER.id).like('senha_acesso',COFRE_PREF+'%').limit(1));if(!error&&data&&data[0])return data[0].senha_acesso;}catch(e){}
+  const p=PROCS.find(x=>ehCifrada(x.senha_acesso));return p?p.senha_acesso:null;
+}
+// Janela da senha do cofre: campo de senha de verdade, nunca prompt().
+function pedirSenhaCofre(titulo,texto,duasVezes){
+  return new Promise(res=>{
+    const el=(tag,css,txt)=>{const e=document.createElement(tag);if(css)e.style.cssText=css;if(txt)e.textContent=txt;return e;};
+    const ov=el('div');ov.className='modal-ov';ov.style.display='flex';ov.style.zIndex='350';
+    const box=el('div','max-width:400px');box.className='modal';
+    const h=el('h2','',titulo),p=el('p','font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.5',texto);
+    const campo=ph=>{const i=el('input','width:100%;margin-bottom:8px');i.type='password';i.autocomplete='off';i.placeholder=ph;return i;};
+    const i1=campo('Senha do cofre'),i2=duasVezes?campo('Repita a senha do cofre'):null;
+    const msg=el('div','font-size:12px;color:var(--red);min-height:16px');
+    const foot=el('div');foot.className='mfoot';
+    const bc=el('button','','Cancelar');bc.className='btn';bc.type='button';
+    const bo=el('button','','Confirmar');bo.className='btn btn-primary';bo.type='button';
+    const fim=v=>{i1.value='';if(i2)i2.value='';ov.remove();res(v);};
+    bo.onclick=()=>{const a=i1.value;if(!a){msg.textContent='Digite a senha do cofre.';return;}
+      if(duasVezes&&a.length<8){msg.textContent='Use pelo menos 8 caracteres.';return;}
+      if(duasVezes&&a!==i2.value){msg.textContent='As duas senhas não são iguais.';return;}
+      fim(a);};
+    bc.onclick=()=>fim(null);
+    [i1,i2].forEach(i=>{if(i)i.addEventListener('keydown',e=>{if(e.key==='Enter')bo.click();});});
+    foot.append(bc,bo);box.append(h,p,i1);if(i2)box.append(i2);box.append(msg,foot);ov.append(box);document.body.append(ov);i1.focus();
+  });
+}
+const AVISO_COFRE='Se você esquecer a senha do cofre, não há como recuperar as senhas guardadas: será preciso cadastrá-las de novo. Ela não vai para o servidor. Anote em papel e guarde em casa.';
+// Abre o cofre. Se já há senhas cifradas, a senha digitada só vale se decifrar uma delas.
+// Se ainda não há nenhuma, a senha do cofre é criada (digitada duas vezes).
+async function obterChave(duasVezes){
+  if(COFRE_KEY&&!duasVezes)return COFRE_KEY;
+  if(!window.crypto||!crypto.subtle){toast('Este navegador não tem a criptografia necessária para o cofre.','err');return null;}
+  const amostra=await amostraCifrada();
+  const dupla=duasVezes||!amostra;
+  const senha=await pedirSenhaCofre(amostra?'Senha do cofre':'Criar a senha do cofre',dupla?(amostra?'Digite a senha do cofre duas vezes. ':'As senhas dos portais serão cifradas com esta senha. ')+AVISO_COFRE:'Digite a senha do cofre para continuar.',dupla);
+  if(!senha)return null;
+  const salt=amostra?partesCofre(amostra).salt:b64(crypto.getRandomValues(new Uint8Array(16)));
+  let key;
+  try{key=await derivarChave(senha,salt);if(amostra)await decifrar(amostra,key);}
+  catch(e){toast('Senha do cofre incorreta.','err');return null;}
+  COFRE_KEY=key;COFRE_SALT=salt;
+  if(COFRE_TIMER)clearTimeout(COFRE_TIMER);COFRE_TIMER=setTimeout(trancarCofre,COFRE_MIN*60000);
+  return key;
+}
+// Cifra as senhas que ainda estão em texto aberto. Cifra e confere todas antes de gravar qualquer uma.
+async function protegerSenhas(){
+  if(!USER)return;
+  try{await loadProcs();}catch(e){toast('Não foi possível carregar os processos: '+e.message,'err');return;}
+  const abertas=PROCS.filter(p=>p.senha_acesso&&!ehCifrada(p.senha_acesso));
+  if(!abertas.length){render();toast('Nenhuma senha em texto aberto.','ok');return;}
+  const key=await obterChave(true);if(!key)return;
+  const novas=[];
+  try{for(const p of abertas)novas.push({id:p.id,c:await cifrarConferido(p.senha_acesso,key,COFRE_SALT)});}
+  catch(e){toast('Não foi possível cifrar ('+e.message+'). Nada foi gravado.','err');return;}
+  let ok=0;
+  try{for(const n of novas){const{data,error}=await withTimeout(sb.from('processos').update({senha_acesso:n.c}).eq('id',n.id).eq('user_id',USER.id).select('id'));if(error)throw error;if(!data||!data.length)throw new Error('o banco não confirmou a gravação');ok++;}}
+  catch(e){toast('Protegidas '+ok+' de '+novas.length+'. Erro: '+e.message,'err');}
+  try{await loadProcs();}catch(e){}
+  render();
+  if(ok===novas.length)toast('Senhas protegidas. Agora elas só abrem com a senha do cofre.','ok');
+}
+
 function openProcModal(p=null){
   editProcId=p?p.id:null;
   document.getElementById('mtitle').textContent=p?'Editar processo':'Novo processo';
-  const f={'pn':p?.numero||'','pti':p?.titulo||'','pt':p?.tipo||'','ppa':p?.parte||'','padv':p?.advogado||'','pst':p?.status||'Em andamento','pfa':p?.fase||'Inicial / Citação','ppo':p?.portal||'','plo':p?.login_acesso||'','pse':p?.senha_acesso||'','pun':p?.ultima_notif_data||'','ppr':p?.proxima_data||'','pva':p?.valor||'','pmo':p?.ultima_movimentacao||'','pob':p?.observacoes||''};
+  const f={'pn':p?.numero||'','pti':p?.titulo||'','pt':p?.tipo||'','ppa':p?.parte||'','padv':p?.advogado||'','pst':p?.status||'Em andamento','pfa':p?.fase||'Inicial / Citação','ppo':p?.portal||'','plo':p?.login_acesso||'','pse':'','pun':p?.ultima_notif_data||'','ppr':p?.proxima_data||'','pva':p?.valor||'','pmo':p?.ultima_movimentacao||'','pob':p?.observacoes||''};
   Object.entries(f).forEach(([id,v])=>{const el=document.getElementById(id);if(el)el.value=v;});
+  // A senha guardada nunca vai para o formulário: campo vazio mantém a atual.
+  const pse=document.getElementById('pse');pse.type='password';pse.placeholder=p&&p.senha_acesso?'Vazio mantém a senha atual':'••••••••';
   document.getElementById('mproc').style.display='flex';
 }
-function revelarSenha(el,i){
+async function revelarSenha(el,i){
   const p=PROCS[i];if(!p||!p.senha_acesso)return;
   if(el.dataset.aberta){el.textContent='••••••••';delete el.dataset.aberta;return;}
-  el.textContent=p.senha_acesso;el.dataset.aberta='1';
+  let txt=p.senha_acesso;
+  if(ehCifrada(txt)){const key=await obterChave();if(!key)return;try{txt=await decifrar(txt,key);}catch(e){toast('Esta senha não abre com a senha do cofre.','err');return;}}
+  el.textContent=txt;el.dataset.aberta='1';
   setTimeout(()=>{if(el.dataset.aberta){el.textContent='••••••••';delete el.dataset.aberta;}},15000);
 }
 function openDivModal(d=null){
@@ -1014,6 +1108,7 @@ function rProcessos(){
     <div class="met"><div class="ml">Encerrados</div><div class="mv">${enc.length}</div><div class="ms">${enc.filter(p=>p.status==='Encerrado — favorável').length} favoráveis</div></div>
     <div class="met"><div class="ml">Valor total</div><div class="mv" style="font-size:${totalVal>0?'18px':'26px'}">${totalVal>0?fmt(totalVal):'—'}</div><div class="ms">envolvido</div></div>
   </div>
+  ${PROCS.some(p=>p.senha_acesso&&!ehCifrada(p.senha_acesso))?`<div class="alert-a" style="margin-bottom:1rem;display:flex;gap:10px;align-items:center;flex-wrap:wrap">Há senhas de portal guardadas em texto aberto. <button class="btn" onclick="protegerSenhas()">Proteger senhas</button></div>`:''}
   ${urg.length?`<div class="alert-r" style="margin-bottom:1rem">⚠️ ${urg.map(p=>`<strong>${esc((p.numero||'').substring(0,20))}</strong> — ${fd2(p.proxima_data)}`).join(' · ')}</div>`:''}
   ${PROCS.length===0?`<div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><p>Nenhum processo cadastrado.</p><button class="btn btn-primary" style="margin-top:1rem" onclick="openProcModal()">+ Adicionar processo</button></div>`:
   `<div class="proc-grid">${PROCS.map((p,i)=>{
